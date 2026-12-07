@@ -1506,11 +1506,13 @@ async function getRoadTemperature(weatherData) {
         
         // Backend returns road_temp_data; older frontend expected road_temp. Support both.
         const roadTempPayload = data.road_temp || data.road_temp_data;
-        // Only use it if a sensor actually gave a temperature; otherwise use the estimate
-        if (data.success && roadTempPayload && roadTempPayload.road_temp_f != null) {
+        // Cached or delayed sensor responses must not be presented as current.
+        const observedAt = Date.parse(roadTempPayload?.observation_time);
+        const age = Date.now() - observedAt;
+        if (data.success && Number.isFinite(roadTempPayload?.road_temp_f) && age >= -300000 && age <= 3600000) {
             updateRoadTempDisplay(roadTempPayload);
         } else {
-            console.warn('⚠️ Road temp payload missing expected key:', Object.keys(data));
+            console.info('No fresh pavement reading; trying the weather estimate.');
             // No RWIS sensors found - use heat balance model as fallback
             await getModeledRoadTemperature();
         }
@@ -1601,7 +1603,7 @@ async function getModeledRoadTemperature() {
                 distance_miles: 0,
                 is_estimate: true,
                 confidence: 'ESTIMATE',
-                message: `🔬 Estimated, no road sensor nearby. ${heatData.explanation}`
+                message: `🔬 Estimated, no fresh road sensor reading. ${heatData.explanation}`
             };
             
             updateRoadTempDisplay(modeledPayload);
@@ -1869,6 +1871,10 @@ function updateRoadTempDisplay(roadTempData) {
     const diffEl = document.getElementById('temp-difference');
     const messageEl = document.getElementById('road-temp-message');
     
+    const sourceEl = document.getElementById('road-temp-source');
+    airTempEl.textContent = '--';
+    diffEl.textContent = '--';
+    diffEl.style.color = '';
     if (roadTempData.road_temp_f !== null && roadTempData.road_temp_f !== undefined) {
         tempValueEl.textContent = `${roadTempData.road_temp_f.toFixed(0)}°F`;
         
@@ -1880,9 +1886,9 @@ function updateRoadTempDisplay(roadTempData) {
             tempValueEl.style.color = '#10b981';
         }
         
-        const sourceEl = document.getElementById('road-temp-source');
-        if (sourceEl) sourceEl.textContent = roadTempData.is_estimate ? 'estimated from weather' : 'from DOT sensor';
-        distanceEl.textContent = roadTempData.is_estimate ? 'None nearby'
+        if (sourceEl) sourceEl.textContent = roadTempData.is_estimate ? 'estimated from weather'
+            : (roadTempData.provider === 'iem_michigan_rwis' ? 'from Michigan DOT sensor' : 'from DOT sensor');
+        distanceEl.textContent = roadTempData.is_estimate ? 'No fresh reading'
             : (roadTempData.distance_miles != null ? `${roadTempData.distance_miles.toFixed(1)} mi away` : '--');
         
         const confidence = (roadTempData.confidence || 'low').toUpperCase();
@@ -1913,13 +1919,20 @@ function updateRoadTempDisplay(roadTempData) {
             messageEl.textContent = roadTempData.message;
             messageEl.style.color = '#c4b5fd';  // Purple for estimated
         } else {
-            messageEl.textContent = roadTempData.message || '✅ Real road surface temperature from DOT sensor';
+            const observedAt = new Date(roadTempData.observation_time);
+            const localTime = Number.isFinite(observedAt.getTime())
+                ? new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit',
+                    timeZoneName: 'short', ...(roadTempData.provider === 'iem_michigan_rwis'
+                        ? { timeZone: 'America/Detroit' } : {}) }).format(observedAt) : null;
+            messageEl.textContent = [roadTempData.station_name || 'Nearby DOT sensor',
+                localTime && `Measured at ${localTime}`].filter(Boolean).join(' · ');
             messageEl.style.color = '#10b981';
         }
     } else {
         // No sensor data available, but heat balance model should have been called
         // This handles the case where even the heat balance model returned no data
         tempValueEl.textContent = '--°F';
+        if (sourceEl) sourceEl.textContent = 'unavailable';
         distanceEl.textContent = 'No data';
         confidenceEl.textContent = 'N/A';
         confidenceEl.style.background = '#6b7280';

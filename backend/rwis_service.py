@@ -1,7 +1,6 @@
 """
 Road Weather Information System (RWIS) Integration
-Connects to MesoWest API for real-time road surface temperature data from DOT sensors
-Free API - sign up at https://synopticdata.com/mesonet/signup/ for 5,000 requests/day
+Uses public Michigan pavement observations, with Synoptic as a fallback.
 """
 
 import requests
@@ -11,6 +10,11 @@ import re
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
+
+if __package__:
+    from .michigan_rwis import MichiganRWIS
+else:
+    from michigan_rwis import MichiganRWIS
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +26,7 @@ class RWISService:
         # Sign up for free token at: https://synopticdata.com/mesonet/signup/
         # Try both MESOWEST_TOKEN and MESOWEST_API_TOKEN for compatibility
         self.api_token = api_token or os.getenv('MESOWEST_API_TOKEN') or os.getenv('MESOWEST_TOKEN') or os.getenv('MESOWEST_API_KEY') or 'demotoken'
+        self.michigan = MichiganRWIS()
         self.base_url = "https://api.synopticdata.com/v2"
         self.is_demo_token = self.api_token == 'demotoken'
         
@@ -57,6 +62,10 @@ class RWISService:
                 radius_miles = 50
             if radius_miles < 1:
                 radius_miles = 1
+            michigan = self.michigan.nearby(lat, lon, radius_miles)
+            if michigan:
+                return michigan
+
             # MesoWest latest observations endpoint
             params = {
                 'token': self.api_token,
@@ -219,7 +228,8 @@ class RWISService:
             'station_id': closest['station_id'],
             'sensor_count': len(sensors),
             'is_freezing': closest['is_freezing'],
-            'observation_time': closest['observation_time']
+            'observation_time': closest['observation_time'],
+            'provider': closest.get('provider', 'synoptic')
         }
     
     def get_regional_freeze_map(self, lat: float, lon: float, radius_miles: int = 50) -> Dict:

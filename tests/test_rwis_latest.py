@@ -48,7 +48,8 @@ class RwisLatestTests(TestCase):
         response = Mock(status_code=200)
         response.json.return_value = {'SUMMARY': {'RESPONSE_CODE': 1}, 'UNITS': {'road_temp': 'Celsius'},
                                       'STATION': [self.station({'road_temp_value_1': self.obs(-2)})]}
-        with patch('rwis_service.requests.get', return_value=response) as fetch:
+        with patch.object(self.service.michigan, 'nearby', return_value=[]), \
+             patch('rwis_service.requests.get', return_value=response) as fetch:
             result = self.service.get_road_temp_estimate(42.58, -83.03)
             self.assertEqual(fetch.call_args.kwargs['params']['within'], 60)
             self.assertEqual(result['source'], 'rwis_sensor')

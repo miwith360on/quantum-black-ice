@@ -625,7 +625,7 @@ def get_rwis_road_temp():
     lon = request.args.get('lon', type=float)
     radius_miles = request.args.get('radius_miles', type=float, default=25)
     
-    if not lat or not lon:
+    if lat is None or lon is None or not -90 <= lat <= 90 or not -180 <= lon <= 180:
         return jsonify({'error': 'Latitude and longitude required'}), 400
     
     try:
@@ -634,7 +634,7 @@ def get_rwis_road_temp():
             'success': True,
             'road_temp_data': road_temp_data,
             'timestamp': datetime.now().isoformat()
-        })
+        }), 200, {'Cache-Control': 'no-store'}
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 

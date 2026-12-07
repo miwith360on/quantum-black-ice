@@ -247,6 +247,26 @@ def get_current_weather():
         log_error(logger, e, {'endpoint': '/api/weather/current', 'lat': lat, 'lon': lon})
         return jsonify({'error': str(e)}), 500
 
+@app.route('/api/rwis/road-temp', methods=['GET'])
+def get_rwis_road_temp():
+    """Get real road surface temperature from nearest DOT sensor"""
+    lat = request.args.get('lat', type=float)
+    lon = request.args.get('lon', type=float)
+    radius_miles = request.args.get('radius_miles', type=float, default=25)
+
+    if lat is None or lon is None or not -90 <= lat <= 90 or not -180 <= lon <= 180:
+        return jsonify({'error': 'Latitude and longitude required'}), 400
+
+    try:
+        road_temp_data = rwis.get_road_temp_estimate(lat, lon, radius_miles=radius_miles)
+        return jsonify({
+            'success': True,
+            'road_temp_data': road_temp_data,
+            'timestamp': datetime.now().isoformat()
+        }), 200, {'Cache-Control': 'no-store'}
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
 @app.route('/api/ml/predict', methods=['POST'])
 def ml_predict():
     """Return a risk estimate only when the required inputs are available."""

@@ -62,3 +62,24 @@ test('source observation gets rejected after the allowed age', () => {
     assert.equal(run("riskObservationTime('2026-12-07T12:00:00Z', Date.parse('2026-12-07T13:30:01Z'))"), null);
     assert.ok(run("riskObservationTime('2026-12-07T12:00:00Z', Date.parse('2026-12-07T13:00:00Z'))"));
 });
+
+test('pavement card uses a fresh reading and estimates when an old response arrives', async () => {
+    const start = code.indexOf('async function getRoadTemperature(');
+    const end = code.indexOf('// Fallback: Get modeled road temperature', start);
+    for (const minutes of [10, 61]) {
+        const calls = [];
+        const response = { success: true, road_temp_data: {
+            road_temp_f: 0, observation_time: new Date(Date.now() - minutes * 60000).toISOString()
+        } };
+        const context = vm.createContext({
+            API_BASE: '', currentLocation: { lat: 42.6, lng: -83.14 },
+            fetch: async () => ({ok: true, json: async () => response}),
+            updateRoadTempDisplay: () => calls.push('measured'),
+            getModeledRoadTemperature: () => calls.push('estimated'),
+            console: { log() {}, info() {}, error() {} },
+        });
+        vm.runInContext(code.slice(start, end), context);
+        await vm.runInContext('getRoadTemperature({})', context);
+        assert.deepEqual(calls, [minutes < 60 ? 'measured' : 'estimated']);
+    }
+});
