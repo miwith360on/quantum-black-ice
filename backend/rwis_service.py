@@ -6,8 +6,10 @@ Free API - sign up at https://synopticdata.com/mesonet/signup/ for 5,000 request
 
 import requests
 import logging
+import math
+import re
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -19,7 +21,7 @@ class RWISService:
         # MesoWest API - read from environment variable
         # Sign up for free token at: https://synopticdata.com/mesonet/signup/
         # Try both MESOWEST_TOKEN and MESOWEST_API_TOKEN for compatibility
-        self.api_token = api_token or os.getenv('MESOWEST_TOKEN') or os.getenv('MESOWEST_API_TOKEN', 'demotoken')
+        self.api_token = api_token or os.getenv('MESOWEST_API_TOKEN') or os.getenv('MESOWEST_TOKEN') or os.getenv('MESOWEST_API_KEY') or 'demotoken'
         self.base_url = "https://api.synopticdata.com/v2"
         self.is_demo_token = self.api_token == 'demotoken'
         
@@ -59,9 +61,9 @@ class RWISService:
             params = {
                 'token': self.api_token,
                 'radius': f"{lat},{lon},{radius_miles}",
-                'vars': 'road_temp,road_subsurface_tmp,road_freezing_temp',
-                'recent': 60,  # Last 60 minutes
-                'network': '1,153,170',  # DOT networks (RWIS stations)
+                'vars': 'road_temp,road_subsurface_tmp,road_freezing_temp,air_temp',
+                'within': 60,  # /latest returns observations within this many minutes
+                'units': 'temp|c',
                 'status': 'active'
             }
             
@@ -92,72 +94,79 @@ class RWISService:
             stations = data.get('STATION', [])
             logger.info(f"✅ Found {len(stations)} RWIS stations within {radius_miles} miles")
             
-            return self._parse_stations(stations)
+            return self._parse_stations(stations, data.get('UNITS', {}), lat, lon, radius_miles)
             
         except Exception as e:
-            logger.error(f"RWIS sensor lookup error: {e}")
+            logger.error("RWIS sensor lookup failed (%s)", type(e).__name__)
             return []
     
-    def _parse_stations(self, stations: List[Dict]) -> List[Dict]:
-        """Parse MesoWest station data into simplified format"""
+    @staticmethod
+    def _latest_temperature(obs, units, fields, now):
+        candidates = []
+        for var in fields:
+            for key, sample in obs.items():
+                if not re.fullmatch(re.escape(var) + r'_value_\d+', key) or not isinstance(sample, dict):
+                    continue
+                try:
+                    if isinstance(sample.get('value'), bool):
+                        continue
+                    reading = float(sample['value'])
+                    observed_at = datetime.fromisoformat(sample['date_time'].replace('Z', '+00:00'))
+                    if observed_at.tzinfo is None:
+                        continue
+                    age = (now - observed_at).total_seconds()
+                    if not -300 <= age <= 3600 or not math.isfinite(reading):
+                        continue
+                    # The request explicitly asks for Celsius; check the returned unit when present.
+                    unit = str(units.get(var, 'Celsius')).lower().strip()
+                    if unit in ('c', '°c', 'celsius'):
+                        reading = reading * 9 / 5 + 32
+                    elif unit not in ('f', '°f', 'fahrenheit'):
+                        continue
+                    if -160 <= reading <= 210:
+                        candidates.append((observed_at, reading))
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    continue
+        return max(candidates) if candidates else (None, None)
+
+    def _parse_stations(self, stations: List[Dict], units: Dict, lat: float,
+                        lon: float, radius_miles: float) -> List[Dict]:
+        """Read documented /stations/latest scalar observations and timings."""
         parsed = []
-        
+        now = datetime.now(timezone.utc)
         for station in stations:
             try:
-                obs = station.get('OBSERVATIONS', {})
-                
-                # Get road surface temperature (various possible variable names)
-                road_temp_f = None
-                
-                # Try different road temp variable names
-                if 'road_temp_set_1' in obs:
-                    road_temp_f = self._celsius_to_fahrenheit(obs['road_temp_set_1']['value'][0])
-                elif 'road_surface_temp_set_1' in obs:
-                    road_temp_f = self._celsius_to_fahrenheit(obs['road_surface_temp_set_1']['value'][0])
-                elif 'pavement_temperature_set_1' in obs:
-                    road_temp_f = self._celsius_to_fahrenheit(obs['pavement_temperature_set_1']['value'][0])
-                
-                if road_temp_f is None:
-                    continue  # Skip stations without road temp
-                
-                # Get subsurface temp if available (helps predict freezing)
-                subsurface_temp_f = None
-                if 'road_subsurface_tmp_set_1' in obs:
-                    subsurface_temp_f = self._celsius_to_fahrenheit(obs['road_subsurface_tmp_set_1']['value'][0])
-                
+                obs = station.get('OBSERVATIONS') or {}
+                station_lat = float(station['LATITUDE'])
+                station_lon = float(station['LONGITUDE'])
+                if not -90 <= station_lat <= 90 or not -180 <= station_lon <= 180:
+                    continue
+                # Avoid relying on an optional, sometimes string, provider distance field.
+                dlat = math.radians(station_lat - lat)
+                dlon = math.radians(station_lon - lon)
+                h = (math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat))
+                     * math.cos(math.radians(station_lat)) * math.sin(dlon / 2) ** 2)
+                distance = 3958.76 * 2 * math.asin(math.sqrt(min(1.0, max(0.0, h))))
+                if distance > radius_miles:
+                    continue
+                observed_at, road = self._latest_temperature(
+                    obs, units, ('road_temp', 'road_surface_temp', 'pavement_temperature'), now)
+                if observed_at is None:
+                    continue
+                _, subsurface = self._latest_temperature(obs, units, ('road_subsurface_tmp',), now)
+                _, air = self._latest_temperature(obs, units, ('air_temp',), now)
                 parsed.append({
-                    'station_id': station.get('STID'),
-                    'name': station.get('NAME'),
-                    'lat': station.get('LATITUDE'),
-                    'lon': station.get('LONGITUDE'),
-                    'elevation_ft': station.get('ELEVATION'),
-                    'distance_miles': station.get('DISTANCE'),
-                    'road_surface_temp_f': round(road_temp_f, 1),
-                    'road_subsurface_temp_f': round(subsurface_temp_f, 1) if subsurface_temp_f else None,
-                    'air_temp_f': self._get_air_temp(obs),
-                    'observation_time': station.get('OBSERVATIONS', {}).get('date_time', [None])[0],
-                    'is_freezing': road_temp_f <= 32.0
+                    'station_id': station.get('STID'), 'name': station.get('NAME'),
+                    'lat': station_lat, 'lon': station_lon, 'elevation_ft': station.get('ELEVATION'),
+                    'distance_miles': distance, 'road_surface_temp_f': round(road, 1),
+                    'road_subsurface_temp_f': round(subsurface, 1) if subsurface is not None else None,
+                    'air_temp_f': round(air, 1) if air is not None else None,
+                    'observation_time': observed_at.isoformat(), 'is_freezing': road <= 32.0,
                 })
-                
-            except Exception as e:
-                logger.debug(f"Error parsing station {station.get('STID')}: {e}")
+            except (AttributeError, KeyError, TypeError, ValueError):
                 continue
-        
-        # Sort by distance (closest first)
-        parsed.sort(key=lambda x: x['distance_miles'])
-        
-        return parsed
-    
-    def _celsius_to_fahrenheit(self, celsius: float) -> float:
-        """Convert Celsius to Fahrenheit"""
-        return (celsius * 9/5) + 32
-    
-    def _get_air_temp(self, obs: Dict) -> Optional[float]:
-        """Extract air temperature from observations"""
-        if 'air_temp_set_1' in obs:
-            return self._celsius_to_fahrenheit(obs['air_temp_set_1']['value'][0])
-        return None
-    
+        return sorted(parsed, key=lambda station: station['distance_miles'])
+
     def get_road_temp_estimate(self, lat: float, lon: float, radius_miles: int = 25) -> Dict:
         """
         Get best road temperature estimate for location

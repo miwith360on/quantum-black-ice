@@ -67,7 +67,7 @@ mesh_network = RoadSafetyMeshNetwork()
 bifi_calc = BlackIceFormationIndex()
 
 # Accuracy upgrade services
-rwis = RWISService(api_token=os.getenv('MESOWEST_API_KEY', 'demo'))
+rwis = RWISService()
 precip_type = PrecipitationTypeService()
 bridge_freeze = BridgeFreezeCalculator()
 overnight_cooling = OvernightCoolingPredictor()
