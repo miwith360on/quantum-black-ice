@@ -1,5 +1,5 @@
 // Service Worker for PWA - Offline Support & Caching
-const CACHE_NAME = 'black-ice-v1.12.1';
+const CACHE_NAME = 'black-ice-v1.12.2';
 const API_CACHE_NAME = 'black-ice-api-v1.3';
 
 // Assets to cache immediately
@@ -53,7 +53,9 @@ self.addEventListener('fetch', (event) => {
     
     // Never substitute a cached weather observation or risk response for a live one.
     if (url.pathname === '/api/weather/current' || url.pathname === '/api/ml/predict'
-        || url.pathname === '/api/rwis/road-temp') {
+        || url.pathname === '/api/rwis/road-temp'
+        || url.pathname === '/api/overnight/freeze-prediction'
+        || url.pathname === '/api/precipitation/recent') {
         event.respondWith(fetch(event.request, { cache: 'no-store' }).catch(() => new Response(
             JSON.stringify({ error: 'Fresh weather or risk data unavailable' }),
             { status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }

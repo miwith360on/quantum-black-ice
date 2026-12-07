@@ -136,6 +136,7 @@
                     </div>
                 </div>
 
+                <div class="action-text" id="risk-pavement-source"></div>
                 <div class="risk-action-panel" aria-live="polite">
                     <div class="action-header">What to do now</div>
                     <div class="action-text" id="risk-action-text">Monitor conditions and stay alert on bridges, ramps, and shaded roads.</div>
@@ -259,7 +260,7 @@
                 
                 <div class="overnight-summary">
                     <div class="freeze-time-display">
-                        <div class="freeze-time-label">Roads will freeze at:</div>
+                        <div class="freeze-time-label">Possible freeze window:</div>
                         <div class="freeze-time-value" id="freeze-time">--:--</div>
                         <div class="freeze-countdown" id="freeze-countdown">Calculating...</div>
                     </div>
@@ -287,7 +288,7 @@
 
             <!-- Wet Pavement Warning Card -->
             <div class="card wet-pavement-card">
-                <h2 class="card-title">💧 Wet Pavement Detection</h2>
+                <h2 class="card-title">💧 Recent Precipitation & Pavement</h2>
                 
                 <div class="wet-pavement-status">
                     <div class="pavement-indicator" id="pavement-wet-indicator">
@@ -297,7 +298,7 @@
                 </div>
                 
                 <div class="risk-multiplier-display">
-                    <div class="multiplier-label">Black Ice Risk Multiplier</div>
+                    <div class="multiplier-label">Modeled Risk Multiplier</div>
                     <div class="multiplier-value" id="risk-multiplier">1.0x</div>
                 </div>
                 
@@ -834,6 +835,6 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
     <script src="config.js?v=3.5"></script>
-    <script src="mobile.js?v=4.7"></script>
+    <script src="mobile.js?v=4.8"></script>
 </body>
 </html>

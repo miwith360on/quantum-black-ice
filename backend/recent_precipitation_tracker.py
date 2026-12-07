@@ -140,7 +140,7 @@ class RecentPrecipitationTracker:
                 'amount_inches': 0.0,
                 'pavement_likely_wet': False,
                 'black_ice_risk_multiplier': 1.0,
-                'warning_message': '✅ No recent precipitation. Roads likely dry.',
+                'warning_message': 'No recent precipitation reported. Pavement moisture was not measured.',
                 'evaporation_status': 'dry'
             }
         
@@ -264,21 +264,21 @@ class RecentPrecipitationTracker:
         """Generate user-friendly warning message"""
         
         if not wet:
-            return f"✅ Roads likely dry ({hours_since:.1f} hours since {precip_type})"
+            return f"Estimated drying ({hours_since:.1f} hours since {precip_type}). Pavement moisture was not measured."
         
         if multiplier >= 3.0:
             return (
                 f"🚨 CRITICAL: Heavy {precip_type} {hours_since:.1f} hours ago. "
-                f"Roads still WET. Black ice risk {multiplier:.1f}x HIGHER if temp drops!"
+                f"Pavement may still be wet. The model raises risk if temperatures drop."
             )
         elif multiplier >= 2.0:
             return (
                 f"⚠️ WARNING: Recent {precip_type} ({hours_since:.1f}h ago). "
-                f"Wet pavement = {multiplier:.1f}x higher freeze risk!"
+                f"Pavement may still be wet; use caution near freezing."
             )
         else:
             return (
-                f"🟡 Recent {precip_type}, pavement drying. "
+                f"🟡 Recent {precip_type}; pavement may still be wet in spots. "
                 f"Monitor for puddles/wet spots."
             )
     

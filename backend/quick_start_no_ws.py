@@ -267,6 +267,66 @@ def get_rwis_road_temp():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
+@app.route('/api/overnight/freeze-prediction', methods=['POST'])
+def predict_overnight_freeze():
+    """Predict when roads will freeze overnight (critical for 2-6 AM)"""
+    data = request.json
+
+    if not data:
+        return jsonify({'error': 'Request body required'}), 400
+
+    try:
+        from datetime import datetime
+
+        # The server clock is UTC; sunrise/overnight math needs the user's local time
+        local_now = datetime.now()
+        if data.get('local_time'):
+            try:
+                local_now = datetime.fromisoformat(str(data['local_time'])[:19])
+            except ValueError:
+                pass
+        if data.get('current_temp_f') is None:
+            return jsonify({'error': 'current_temp_f required'}), 400
+
+        prediction = overnight_cooling.predict_freeze_time(
+            current_temp_f=float(data.get('current_temp_f')),
+            current_time=local_now,
+            dew_point_f=data.get('dew_point_f'),
+            wind_speed_mph=data.get('wind_speed_mph', 5),
+            cloud_cover_percent=data.get('cloud_cover_percent', 0)
+        )
+
+        return jsonify({
+            'success': True,
+            'overnight_prediction': prediction,
+            'timestamp': datetime.now().isoformat()
+        })
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/precipitation/recent', methods=['GET'])
+def check_recent_precipitation():
+    """Check if roads are wet from recent rain/snow"""
+    lat = request.args.get('lat', type=float)
+    lon = request.args.get('lon', type=float)
+    hours_back = request.args.get('hours_back', type=int, default=6)
+
+    if not lat or not lon:
+        return jsonify({'error': 'Latitude and longitude required'}), 400
+
+    try:
+        precip_data = recent_precip.check_recent_precipitation(
+            lat, lon, hours_back
+        )
+
+        return jsonify({
+            'success': True,
+            'recent_precipitation': precip_data,
+            'timestamp': datetime.now().isoformat()
+        })
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
 @app.route('/api/ml/predict', methods=['POST'])
 def ml_predict():
     """Return a risk estimate only when the required inputs are available."""

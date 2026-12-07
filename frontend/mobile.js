@@ -17,7 +17,7 @@ const WS_BASE = (typeof window !== 'undefined' && window.WS_BASE_URL)
     : (__WS_OVERRIDE || API_BASE);
 
 // App version for cache detection
-const APP_VERSION = '3.1.0';
+const APP_VERSION = '3.1.1';
 
 console.log('🔧 API_BASE configured as:', API_BASE);
 console.log('🌍 Current origin:', window.location.origin);
@@ -582,6 +582,13 @@ let currentRiskRequest = 0;
 let riskExpiryTimer;
 const MAX_WEATHER_AGE_MS = 90 * 60 * 1000;
 const MAX_WEATHER_FUTURE_MS = 5 * 60 * 1000;
+const MAX_PAVEMENT_AGE_MS = 60 * 60 * 1000;
+
+function pavementObservationTime(value, now = Date.now()) {
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) && now - timestamp < MAX_PAVEMENT_AGE_MS
+        && timestamp - now <= MAX_WEATHER_FUTURE_MS ? timestamp : null;
+}
 
 function riskObservationTime(value, now = Date.now()) {
     if (typeof value !== 'string') return null;
@@ -596,15 +603,16 @@ function clearCurrentRisk(message, loading = false) {
     document.getElementById('risk-circle').className = 'risk-circle';
     document.getElementById('risk-percentage').textContent = '--';
     document.getElementById('risk-label').textContent = loading ? 'Updating risk…' : 'Risk unavailable';
+    document.getElementById('risk-pavement-source').textContent = '';
     const action = document.getElementById('risk-action-text');
     if (action) action.textContent = message;
     document.getElementById('confidence-bar').style.width = '0%';
     document.getElementById('confidence-value').textContent = '--';
 }
 
-async function fetchRiskJson(url, options = {}) {
+async function fetchRiskJson(url, options = {}, timeoutMs = 20000) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
         const response = await fetch(url, { ...options, cache: 'no-store', signal: controller.signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -614,20 +622,34 @@ async function fetchRiskJson(url, options = {}) {
     }
 }
 
+async function fetchPavementReading(lat, lng) {
+    try {
+        const data = await fetchRiskJson(
+            `${API_BASE}/api/rwis/road-temp?lat=${lat}&lon=${lng}&radius_miles=25`, {}, 9500
+        );
+        const reading = data.road_temp || data.road_temp_data;
+        return data.success && reading?.source === 'rwis_sensor' && Number.isFinite(reading.road_temp_f)
+            && pavementObservationTime(reading.observation_time) !== null ? reading : null;
+    } catch {
+        return null;
+    }
+}
+
 // Fetch weather data
 async function fetchWeatherData() {
     const { lat, lng } = currentLocation;
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
     const requestId = ++currentRiskRequest;
-    clearCurrentRisk('Checking the latest weather and pavement estimate.', true);
+    clearCurrentRisk('Checking the latest weather and nearby pavement readings.', true);
     try {
         const data = await fetchRiskJson(`${API_BASE}/api/weather/current?lat=${lat}&lon=${lng}`);
         if (requestId !== currentRiskRequest) return;
         if (riskObservationTime(data.timestamp) === null) throw new Error('Weather is stale or unverified');
         updateWeatherDisplay(data);
-        void getPrediction(data, requestId);
+        const pavement = fetchPavementReading(lat, lng);
+        void getPrediction(data, requestId, pavement);
         getAdvancedPredictions(data);
-        getAccuracyUpgrades(data);
+        getAccuracyUpgrades(data, pavement, requestId);
     } catch (error) {
         if (requestId !== currentRiskRequest) return;
         console.error('Weather fetch failed:', error);
@@ -639,12 +661,15 @@ async function fetchWeatherData() {
 }
 
 // Get the current risk estimate
-async function getPrediction(weatherData, requestId) {
+async function getPrediction(weatherData, requestId, pavement = null) {
     try {
+        const pavementObservation = await pavement;
+        if (requestId !== currentRiskRequest) return;
         const data = await fetchRiskJson(`${API_BASE}/api/ml/predict`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ...weatherData, require_fresh_weather: true })
+            body: JSON.stringify({ ...weatherData, require_fresh_weather: true,
+                pavement_observation: pavementObservation })
         });
         if (requestId !== currentRiskRequest) return;
         const observedAt = riskObservationTime(data.observed_at);
@@ -652,10 +677,26 @@ async function getPrediction(weatherData, requestId) {
             || !Number.isFinite(data.confidence) || typeof data.risk_level !== 'string') {
             throw new Error('Risk result unavailable');
         }
+        const weatherExpiry = observedAt + MAX_WEATHER_AGE_MS;
+        const measured = data.pavement_source === 'rwis_sensor';
+        const pavementTime = measured ? pavementObservationTime(data.pavement_observed_at) : null;
+        if (measured && (pavementTime === null || !Number.isFinite(data.pavement_distance_miles))) {
+            // A response can age out while in flight. Re-score without that input.
+            if (!pavementObservation) throw new Error('Invalid pavement data');
+            void getPrediction(weatherData, requestId);
+            return;
+        }
+        const pavementExpiry = measured ? pavementTime + MAX_PAVEMENT_AGE_MS : Infinity;
         updatePredictionDisplay(data);
         riskExpiryTimer = setTimeout(() => {
-            if (requestId === currentRiskRequest) clearCurrentRisk('This weather observation expired. Risk cannot be verified.');
-        }, Math.max(0, observedAt + MAX_WEATHER_AGE_MS - Date.now()));
+            if (requestId !== currentRiskRequest) return;
+            if (pavementExpiry < weatherExpiry && Date.now() < weatherExpiry) {
+                clearCurrentRisk('The pavement reading expired. Updating with a weather estimate.', true);
+                void getPrediction(weatherData, requestId);
+            } else {
+                clearCurrentRisk('This weather observation expired. Risk cannot be verified.');
+            }
+        }, Math.max(0, Math.min(weatherExpiry, pavementExpiry) - Date.now()));
         getQuantumPrediction(weatherData);
     } catch (error) {
         if (requestId !== currentRiskRequest) return;
@@ -755,6 +796,15 @@ function updatePredictionDisplay(data) {
 
     // Friendly label: "low_risk" -> "Low risk"
     const prettyLevel = String(riskLevel).replace(/_/g, ' ').toLowerCase().replace(/^\w/, c => c.toUpperCase());
+
+    const pavementSource = document.getElementById('risk-pavement-source');
+    if (pavementSource) {
+        const road = data.factors?.road_temp_f;
+        const temp = Number.isFinite(road) ? ` (${Math.round(road)}°F)` : '';
+        pavementSource.textContent = data.pavement_source === 'rwis_sensor'
+            ? `Nearby pavement sensor${temp} · ${data.pavement_distance_miles.toFixed(1)} mi away`
+            : `Pavement estimated from weather${temp}`;
+    }
 
     riskPercentage.textContent = `${riskValue}%`;
     riskLabel.textContent = /risk$/i.test(prettyLevel) ? prettyLevel : `${prettyLevel} risk`;
@@ -1341,16 +1391,16 @@ function updateMeshDisplay(meshData) {
 // ==================== NEW ACCURACY UPGRADES ====================
 
 // Get all accuracy upgrade data
-async function getAccuracyUpgrades(weatherData) {
+async function getAccuracyUpgrades(weatherData, pavement, requestId) {
     if (!currentLocation.lat || !currentLocation.lng) return;
     
     console.log('🎯 Fetching accuracy upgrades...');
     
     // Fetch all new data in parallel
     await Promise.all([
-        getOvernightPrediction(weatherData),
-        getWetPavementStatus(),
-        getRoadTemperature(weatherData),
+        getOvernightPrediction(weatherData, requestId),
+        getWetPavementStatus(requestId),
+        getRoadTemperature(weatherData, pavement, requestId),
         getPrecipitationType(),
         getBridgeFreezeRisk(weatherData),
         getTrafficHazards(weatherData)
@@ -1445,9 +1495,9 @@ function localIsoTime() {
 }
 
 // Overnight Freeze Prediction
-async function getOvernightPrediction(weatherData) {
+async function getOvernightPrediction(weatherData, requestId = currentRiskRequest) {
     try {
-        const response = await fetch(`${API_BASE}/api/overnight/freeze-prediction`, {
+        const data = await fetchRiskJson(`${API_BASE}/api/overnight/freeze-prediction`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1458,73 +1508,65 @@ async function getOvernightPrediction(weatherData) {
                 local_time: localIsoTime()
             })
         });
-        
-        if (response.ok) {
-            const data = await response.json();
-            if (data.success && data.overnight_prediction) {
-                updateOvernightDisplay(data.overnight_prediction);
-            }
-        }
-    } catch (error) {
-        console.error('❌ Overnight prediction error:', error);
+        if (!data.success || !data.overnight_prediction) throw new Error('No overnight estimate');
+        if (requestId === currentRiskRequest) updateOvernightDisplay(data.overnight_prediction);
+    } catch {
+        if (requestId === currentRiskRequest) updateOvernightDisplay({ unavailable: true });
     }
 }
 
 // Wet Pavement Status
-async function getWetPavementStatus() {
+async function getWetPavementStatus(requestId = currentRiskRequest) {
+    const { lat, lng } = currentLocation;
+    const unknown = { precipitation_type: 'unknown' };
     try {
-        const response = await fetch(
-            `${API_BASE}/api/precipitation/recent?lat=${currentLocation.lat}&lon=${currentLocation.lng}&hours_back=6`
+        const data = await fetchRiskJson(
+            `${API_BASE}/api/precipitation/recent?lat=${lat}&lon=${lng}&hours_back=6`
         );
-        
-        if (response.ok) {
-            const data = await response.json();
-            if (data.success && data.recent_precipitation) {
-                updateWetPavementDisplay(data.recent_precipitation);
-            }
+        if (requestId === currentRiskRequest) {
+            updateWetPavementDisplay(data.success && data.recent_precipitation || unknown);
         }
-    } catch (error) {
-        console.error('❌ Wet pavement error:', error);
+    } catch {
+        if (requestId === currentRiskRequest) updateWetPavementDisplay(unknown);
     }
 }
 
 // Real Road Temperature from RWIS
 let lastWeatherForRoadTemp = null;
-async function getRoadTemperature(weatherData) {
+let roadCardExpiryTimer;
+async function getRoadTemperature(weatherData, pavement, requestId = currentRiskRequest) {
     if (weatherData) lastWeatherForRoadTemp = weatherData;
-    try {
-        const response = await fetch(
-            `${API_BASE}/api/rwis/road-temp?lat=${currentLocation.lat}&lon=${currentLocation.lng}&radius_miles=25`
-        );
-
-        if (!response.ok) {
-            throw new Error(`Road temp HTTP ${response.status}`);
-        }
-
-        const data = await response.json();
-        console.log('🌡️ RWIS response received:', data);
-        
-        // Backend returns road_temp_data; older frontend expected road_temp. Support both.
-        const roadTempPayload = data.road_temp || data.road_temp_data;
-        // Cached or delayed sensor responses must not be presented as current.
-        const observedAt = Date.parse(roadTempPayload?.observation_time);
-        const age = Date.now() - observedAt;
-        if (data.success && Number.isFinite(roadTempPayload?.road_temp_f) && age >= -300000 && age <= 3600000) {
-            updateRoadTempDisplay(roadTempPayload);
+    const reading = await pavement;
+    if (requestId !== currentRiskRequest) return;
+    const renderEstimate = async () => {
+        if (Number.isFinite(weatherData?.road_temperature) && riskObservationTime(weatherData.timestamp) !== null) {
+            updateRoadTempDisplay({ road_temp_f: weatherData.road_temperature, air_temp_f: weatherData.temperature,
+                confidence: 'estimate', is_estimate: true,
+                message: 'No fresh pavement sensor reading. Temperature is estimated from weather.' });
+        } else if (reading) {
+            updateRoadTempDisplay({ road_temp_f: null, message: 'Pavement reading expired. Refresh for an updated estimate.' });
         } else {
-            console.info('No fresh pavement reading; trying the weather estimate.');
-            // No RWIS sensors found - use heat balance model as fallback
-            await getModeledRoadTemperature();
+            await getModeledRoadTemperature(requestId);
         }
-    } catch (error) {
-        console.error('❌ Road temp error:', error);
-        // On error, also try heat balance model as fallback
-        await getModeledRoadTemperature();
+    };
+    const observedAt = pavementObservationTime(reading?.observation_time);
+    if (observedAt !== null && Number.isFinite(reading?.road_temp_f)) {
+        if (roadCardExpiryTimer !== undefined) clearTimeout(roadCardExpiryTimer);
+        updateRoadTempDisplay(reading);
+        roadCardExpiryTimer = setTimeout(() => {
+            if (requestId !== currentRiskRequest) return;
+            void renderEstimate();
+        }, Math.max(0, observedAt + MAX_PAVEMENT_AGE_MS - Date.now()));
+    } else {
+        await renderEstimate();
     }
 }
 
 // Fallback: Get modeled road temperature using heat balance formula
-async function getModeledRoadTemperature() {
+async function getModeledRoadTemperature(requestId = currentRiskRequest) {
+    const render = (payload) => {
+        if (requestId === currentRiskRequest) updateRoadTempDisplay(payload);
+    };
     try {
         // Use the weather data we already have; fall back to the numbers on screen
         const w = lastWeatherForRoadTemp || {};
@@ -1541,7 +1583,7 @@ async function getModeledRoadTemperature() {
                 road_temp_f: null,
                 message: 'Error: No weather data available yet'
             };
-            updateRoadTempDisplay(errorPayload);
+            render(errorPayload);
             return;
         }
         
@@ -1588,7 +1630,7 @@ async function getModeledRoadTemperature() {
                 road_temp_f: null,
                 message: `Error: Heat Balance API - ${errorDetail}`
             };
-            updateRoadTempDisplay(errorPayload);
+            render(errorPayload);
             return;
         }
         
@@ -1606,7 +1648,7 @@ async function getModeledRoadTemperature() {
                 message: `🔬 Estimated, no fresh road sensor reading. ${heatData.explanation}`
             };
             
-            updateRoadTempDisplay(modeledPayload);
+            render(modeledPayload);
         } else {
             const errorMsg = heatData.error || 'Unknown error from server';
             console.error(`❌ Heat balance returned error: ${errorMsg}`);
@@ -1615,7 +1657,7 @@ async function getModeledRoadTemperature() {
                 road_temp_f: null,
                 message: `Error: ${errorMsg}`
             };
-            updateRoadTempDisplay(errorPayload);
+            render(errorPayload);
         }
     } catch (error) {
         console.error('❌ Heat balance model error:', error);
@@ -1640,7 +1682,7 @@ async function getModeledRoadTemperature() {
             road_temp_f: null,
             message: `Error: ${errorMessage}`
         };
-        updateRoadTempDisplay(errorPayload);
+        render(errorPayload);
     }
 }
 
@@ -1766,14 +1808,24 @@ function updateOvernightDisplay(overnightData) {
             : level === 'MODERATE' ? '#eab308' : '#10b981';
     };
 
+    if (overnightData.unavailable) {
+        freezeTimeEl.textContent = 'Unavailable';
+        countdownEl.textContent = '';
+        minTempEl.textContent = '--°F';
+        coolingRateEl.textContent = '--°F/hr';
+        riskLevelEl.textContent = 'Unavailable';
+        riskBadgeEl.style.background = '#6b7280';
+        messageEl.textContent = 'No current overnight estimate. This is not an all-clear.';
+        return;
+    }
     if (overnightData.already_below_freezing) {
         // It's already freezing: no future freeze time to show
-        freezeTimeEl.textContent = 'Now';
-        countdownEl.textContent = `already ${Math.round(overnightData.current_temp_f)}°F`;
+        freezeTimeEl.textContent = 'Air near or below freezing';
+        countdownEl.textContent = `Air: ${Math.round(overnightData.current_temp_f)}°F`;
         const level = (overnightData.risk_level || 'MODERATE').toUpperCase();
         riskLevelEl.textContent = level;
         setRiskColor(level);
-        messageEl.textContent = overnightData.warning_message || '❄️ Already below freezing';
+        messageEl.textContent = 'Air is at or below freezing. This does not confirm ice or dry pavement.';
     } else if (overnightData.will_freeze_tonight && overnightData.freeze_time) {
         const freezeTime = new Date(overnightData.freeze_time);
         const hours = freezeTime.getHours();
@@ -1783,10 +1835,10 @@ function updateOvernightDisplay(overnightData) {
         
         freezeTimeEl.textContent = `${displayHours}:${minutes.toString().padStart(2, '0')} ${ampm}`;
         countdownEl.textContent = overnightData.hours_until_freeze != null
-            ? `in ${overnightData.hours_until_freeze.toFixed(1)} hours` : 'tonight';
+            ? `in about ${overnightData.hours_until_freeze.toFixed(1)} hours` : 'tonight';
         
         // Risk level styling
-        const riskLevel = overnightData.risk_level.toUpperCase();
+        const riskLevel = (overnightData.risk_level || 'Unknown').toUpperCase();
         riskLevelEl.textContent = riskLevel;
         
         if (riskLevel === 'CRITICAL') {
@@ -1799,13 +1851,15 @@ function updateOvernightDisplay(overnightData) {
             riskBadgeEl.style.background = '#10b981';
         }
         
-        messageEl.textContent = overnightData.warning_message || '🌙 Roads will freeze overnight';
+        messageEl.textContent = Number.isFinite(overnightData.hours_until_freeze)
+            ? `Possible freezing in about ${overnightData.hours_until_freeze.toFixed(1)} hours. Timing is estimated.`
+            : 'Possible freezing overnight. Timing is estimated.';
     } else {
-        freezeTimeEl.textContent = 'No freeze';
-        countdownEl.textContent = 'expected tonight';
+        freezeTimeEl.textContent = 'No freeze indicated';
+        countdownEl.textContent = 'by this model';
         riskLevelEl.textContent = 'LOW';
         riskBadgeEl.style.background = '#10b981';
-        messageEl.textContent = '✅ Roads should remain clear overnight';
+        messageEl.textContent = 'No freeze indicated by this model. This is not an all-clear for every road.';
     }
     
     if (overnightData.minimum_temp_f != null) minTempEl.textContent = `${overnightData.minimum_temp_f.toFixed(0)}°F`;
@@ -1824,36 +1878,25 @@ function updateWetPavementDisplay(precipData) {
     const hoursSinceEl = document.getElementById('hours-since-precip');
     const warningEl = document.getElementById('wet-pavement-warning');
     
-    if (precipData.pavement_likely_wet) {
-        indicatorEl.querySelector('.indicator-circle').style.background = '#3b82f6';
-        statusTextEl.textContent = 'PAVEMENT WET';
-        statusTextEl.style.color = '#3b82f6';
-        
-        const multiplier = precipData.black_ice_risk_multiplier.toFixed(1);
-        multiplierEl.textContent = `${multiplier}x`;
-        multiplierEl.style.color = multiplier >= 2.5 ? '#dc2626' : '#f59e0b';
-        
-        hoursSinceEl.textContent = `${precipData.hours_since_precipitation.toFixed(1)} hours ago`;
-        warningEl.textContent = precipData.warning_message || '⚠️ Wet pavement increases black ice risk';
-        warningEl.style.color = '#f59e0b';
-    } else {
-        indicatorEl.querySelector('.indicator-circle').style.background = '#10b981';
-        statusTextEl.textContent = 'PAVEMENT DRY';
-        statusTextEl.style.color = '#10b981';
-        
-        multiplierEl.textContent = '1.0x';
-        multiplierEl.style.color = '#10b981';
-        
-        if (precipData.had_recent_precipitation) {
-            hoursSinceEl.textContent = `${precipData.hours_since_precipitation.toFixed(1)} hours ago (evaporated)`;
-            warningEl.textContent = '✅ Pavement has dried';
-        } else {
-            hoursSinceEl.textContent = 'No recent precipitation';
-            warningEl.textContent = '✅ No recent precipitation detected';
-        }
-        warningEl.style.color = '#10b981';
-    }
-    
+    const unknown = precipData.precipitation_type === 'unknown' || precipData.evaporation_status === 'unknown';
+    const wet = !unknown && precipData.pavement_likely_wet === true;
+    const hours = precipData.hours_since_precip ?? precipData.hours_since_precipitation;
+    const multiplier = precipData.black_ice_risk_multiplier;
+    const color = wet ? '#3b82f6' : '#9ca3af';
+    indicatorEl.querySelector('.indicator-circle').style.background = color;
+    statusTextEl.style.color = color;
+    statusTextEl.textContent = unknown ? 'Recent precipitation unavailable'
+        : wet ? 'Pavement may be wet'
+        : precipData.had_recent_precipitation ? 'Recent precipitation reported'
+        : 'No recent precipitation reported';
+    hoursSinceEl.textContent = !unknown && Number.isFinite(hours) ? `${hours.toFixed(1)} hours ago` : '—';
+    multiplierEl.textContent = !unknown && Number.isFinite(multiplier) ? `${multiplier.toFixed(1)}x` : '—';
+    multiplierEl.style.color = wet ? '#f59e0b' : '#9ca3af';
+    warningEl.textContent = unknown ? 'Pavement moisture could not be assessed.'
+        : wet ? 'Recent precipitation suggests wet spots. Pavement moisture was not measured.'
+        : 'Pavement moisture was not measured; this does not mean roads are dry.';
+    warningEl.style.color = wet ? '#f59e0b' : '#9ca3af';
+
     console.log('💧 Wet pavement updated:', precipData.pavement_likely_wet);
 }
 

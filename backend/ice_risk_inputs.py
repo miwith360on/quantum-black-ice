@@ -4,6 +4,8 @@ import math
 
 MAX_WEATHER_AGE_SECONDS = 90 * 60
 MAX_CLOCK_SKEW_SECONDS = 5 * 60
+MAX_PAVEMENT_AGE_SECONDS = 60 * 60
+MAX_PAVEMENT_DISTANCE_MILES = 10
 
 class RiskInputError(ValueError):
     """A risk estimate cannot be supported by the available inputs."""
@@ -42,6 +44,25 @@ def read_number(value, name, low, high):
     return number
 
 
+def nearby_pavement_observation(sample, now=None):
+    """A sensor on a different road can inform the score, but isn't site-specific."""
+    if not isinstance(sample, dict) or sample.get('source') != 'rwis_sensor':
+        return None
+    try:
+        temperature = read_number(sample.get('road_temp_f'), 'pavement temperature', -160, 210)
+        distance = read_number(sample.get('distance_miles'), 'sensor distance', 0, MAX_PAVEMENT_DISTANCE_MILES)
+        raw_time = sample.get('observation_time')
+        instant = datetime.fromisoformat(raw_time.replace('Z', '+00:00'))
+        if instant.tzinfo is None:
+            return None
+        age = ((now or datetime.now(timezone.utc)) - instant).total_seconds()
+        if not -MAX_CLOCK_SKEW_SECONDS <= age < MAX_PAVEMENT_AGE_SECONDS:
+            return None
+        return temperature, distance, instant.astimezone(timezone.utc).isoformat()
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def score_current_risk(data, dew_point_formula, *, require_timestamp=False):
     if not isinstance(data, dict):
         raise RiskInputError('Weather inputs required')
@@ -55,9 +76,21 @@ def score_current_risk(data, dew_point_formula, *, require_timestamp=False):
         dew = dew_point_formula(air, humidity)
     else:
         dew = read_number(dew, 'dew point', -180, 150)
-    # The weather endpoint supplies road_temperature. road_temp is the legacy
-    # input alias; neither field alone is proof of a DOT sensor observation.
-    road = read_number(first_present(data, 'road_temperature', 'road_temp'), 'pavement temperature', -160, 210)
+    pavement = nearby_pavement_observation(data.get('pavement_observation'))
+    # Legacy road_temp is a model input, not evidence of a measured sensor value.
+    estimated_road = first_present(data, 'road_temperature', 'road_temp')
+    if pavement:
+        road, distance, pavement_time = pavement
+        # A warmer spot on a different road shouldn't override a locally freezing estimate.
+        try:
+            estimate = read_number(estimated_road, 'pavement temperature', -160, 210)
+            if estimate <= 32 < road:
+                pavement = None
+        except RiskInputError:
+            pass
+    if not pavement:
+        road = read_number(estimated_road, 'pavement temperature', -160, 210)
+        distance, pavement_time = None, None
     spread = max(0.0, air - dew)
     cold = max(0.0, min(1.0, (38 - road) / 10))
     moisture = 1.0 if precip > 0 else max(0.15, min(1.0, 1 - (spread - 2) / 10))
@@ -69,8 +102,12 @@ def score_current_risk(data, dew_point_formula, *, require_timestamp=False):
     return {
         'success': True, 'risk': risk, 'risk_percent': percent, 'risk_level': level,
         'confidence': 70 if first_present(data, 'dew_point', 'dew') is not None else 60,
-        'prediction': level, 'observed_at': observation, 'pavement_source': 'estimate',
+        'prediction': level, 'observed_at': observation,
+        'pavement_source': 'rwis_sensor' if pavement else 'estimate',
+        'pavement_observed_at': pavement_time, 'pavement_distance_miles': distance,
         'factors': {'road_temp_f': round(road, 1), 'dew_point_spread_f': round(spread, 1),
                     'precipitation_reported': precip > 0},
-        'message': f'{level} estimated black ice risk: pavement about {road:.0f}°F, {detail}.',
+        'message': (f'{level} estimated black ice risk: pavement {road:.0f}°F '
+                    f'from a sensor {distance:.1f} mi away, {detail}.' if pavement else
+                    f'{level} estimated black ice risk: modeled pavement about {road:.0f}°F, {detail}.'),
     }

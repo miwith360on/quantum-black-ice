@@ -63,9 +63,9 @@ class OvernightCoolingPredictor:
                 'hours_until_sunrise': round(self._hours_until_sunrise(current_time), 1),
                 'risk_level': 'HIGH' if moist else 'MODERATE',
                 'warning_message': (
-                    f"🧊 Already below freezing ({current_temp_f:.0f}°F) and the air is moist. "
-                    "Expect icy spots, especially on bridges." if moist else
-                    f"❄️ Already below freezing ({current_temp_f:.0f}°F). Roads are dry for now, "
+                    f"🧊 Air is at or below freezing ({current_temp_f:.0f}°F) and moist. "
+                    "Watch for icy spots, especially on bridges." if moist else
+                    f"❄️ Air is at or below freezing ({current_temp_f:.0f}°F). Pavement conditions are unverified; "
                     "but any wet spot or melt can freeze."),
                 'is_critical_window': self._is_critical_window(current_time)
             }
@@ -227,20 +227,20 @@ class OvernightCoolingPredictor:
         if not will_freeze:
             return (
                 'low',
-                f"✅ No freeze expected tonight. Minimum temp: {min_temp:.1f}°F"
+                f"✅ No freeze indicated by this model. Minimum temp: {min_temp:.1f}°F"
             )
         
         if hours_until_freeze is None:
             return (
                 'low',
-                f"Temperature will reach {min_temp:.1f}°F but not freeze"
+                f"Model estimates a minimum near {min_temp:.1f}°F"
             )
         
         # Already freezing
         if hours_until_freeze <= 0:
             return (
                 'critical',
-                f"🚨 FREEZING NOW! Temperature at or below 32°F"
+                f"Air is at or below 32°F. Pavement conditions may vary."
             )
         
         # Freeze very soon
@@ -248,14 +248,14 @@ class OvernightCoolingPredictor:
             freeze_minutes = int(hours_until_freeze * 60)
             return (
                 'critical',
-                f"⚠️ CRITICAL: Roads will freeze in {freeze_minutes} minutes!"
+                f"⚠️ Possible freezing in about {freeze_minutes} minutes."
             )
         
         # Freeze within 2 hours
         if hours_until_freeze <= 2:
             return (
                 'high',
-                f"🔴 HIGH RISK: Roads will freeze in {hours_until_freeze:.1f} hours"
+                f"⚠️ Possible freezing in about {hours_until_freeze:.1f} hours."
             )
         
         # Freeze within critical window (2-6 AM)
@@ -263,13 +263,13 @@ class OvernightCoolingPredictor:
         if 2 <= freeze_hour <= 6:
             return (
                 'high',
-                f"🟡 Roads will freeze at {self._format_hour(freeze_hour)} (peak cooling window)"
+                f"⚠️ Possible freezing around {self._format_hour(freeze_hour)} (peak cooling window)."
             )
         
         # Freeze later tonight
         return (
             'moderate',
-            f"⚠️ MODERATE: Roads will freeze in {hours_until_freeze:.1f} hours"
+            f"⚠️ Possible freezing in about {hours_until_freeze:.1f} hours."
         )
     
     def _format_freeze_time(self, freeze_time: datetime) -> str:
