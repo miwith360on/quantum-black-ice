@@ -537,7 +537,7 @@ function initializeWebSocket() {
     
     socket.on('prediction_update', (data) => {
         console.log('🤖 Prediction update:', data);
-        updatePredictionDisplay(data);
+        // The current card is updated only by the location-scoped weather request.
         addActivityItem(`Risk level: ${data.risk_level}`);
     });
     
@@ -577,59 +577,90 @@ async function checkMLStatus() {
     }
 }
 
-// Fetch weather data
-async function fetchWeatherData() {
-    if (!currentLocation.lat || !currentLocation.lng) return;
-    
-    console.log('🌤️ Fetching weather for:', currentLocation);
-    console.log('🔗 API URL:', `${API_BASE}/api/weather/current?lat=${currentLocation.lat}&lon=${currentLocation.lng}`);
-    
+// Only the newest location request may update the on-screen risk.
+let currentRiskRequest = 0;
+let riskExpiryTimer;
+const MAX_WEATHER_AGE_MS = 90 * 60 * 1000;
+const MAX_WEATHER_FUTURE_MS = 5 * 60 * 1000;
+
+function riskObservationTime(value, now = Date.now()) {
+    if (typeof value !== 'string') return null;
+    const timestamp = Date.parse(value);
+    if (!Number.isFinite(timestamp) || now - timestamp >= MAX_WEATHER_AGE_MS
+        || timestamp - now > MAX_WEATHER_FUTURE_MS) return null;
+    return timestamp;
+}
+
+function clearCurrentRisk(message, loading = false) {
+    clearTimeout(riskExpiryTimer);
+    document.getElementById('risk-circle').className = 'risk-circle';
+    document.getElementById('risk-percentage').textContent = '--';
+    document.getElementById('risk-label').textContent = loading ? 'Updating risk…' : 'Risk unavailable';
+    const action = document.getElementById('risk-action-text');
+    if (action) action.textContent = message;
+    document.getElementById('confidence-bar').style.width = '0%';
+    document.getElementById('confidence-value').textContent = '--';
+}
+
+async function fetchRiskJson(url, options = {}) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
     try {
-        const response = await fetch(
-            `${API_BASE}/api/weather/current?lat=${currentLocation.lat}&lon=${currentLocation.lng}`
-        );
-        
-        console.log('📡 Weather response status:', response.status);
-        
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-        }
-        
-        const data = await response.json();
-        console.log('✅ Weather data received:', data);
-        
-        updateWeatherDisplay(data);
-        
-        // Get ML prediction
-        getPrediction(data);
-        
-        // Get advanced predictions (BIFI, QFPM, IoT Mesh)
-        getAdvancedPredictions(data);
-        
-        // Get new accuracy upgrade predictions
-        getAccuracyUpgrades(data);
-    } catch (error) {
-        console.error('❌ Weather fetch failed:', error);
-        showAlert(`Unable to fetch weather data: ${error.message}`, 'error');
+        const response = await fetch(url, { ...options, cache: 'no-store', signal: controller.signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return await response.json();
+    } finally {
+        clearTimeout(timeout);
     }
 }
 
-// Get ML prediction
-async function getPrediction(weatherData) {
+// Fetch weather data
+async function fetchWeatherData() {
+    const { lat, lng } = currentLocation;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const requestId = ++currentRiskRequest;
+    clearCurrentRisk('Checking the latest weather and pavement estimate.', true);
     try {
-        const response = await fetch(`${API_BASE}/api/ml/predict`, {
+        const data = await fetchRiskJson(`${API_BASE}/api/weather/current?lat=${lat}&lon=${lng}`);
+        if (requestId !== currentRiskRequest) return;
+        if (riskObservationTime(data.timestamp) === null) throw new Error('Weather is stale or unverified');
+        updateWeatherDisplay(data);
+        void getPrediction(data, requestId);
+        getAdvancedPredictions(data);
+        getAccuracyUpgrades(data);
+    } catch (error) {
+        if (requestId !== currentRiskRequest) return;
+        console.error('Weather fetch failed:', error);
+        clearCurrentRisk('Fresh weather data is unavailable. This is not an all-clear.');
+        for (const [id, value] of [['temp-text', '--°F'], ['humidity-text', '--%'], ['wind-text', '-- mph']]) {
+            document.getElementById(id).textContent = value;
+        }
+    }
+}
+
+// Get the current risk estimate
+async function getPrediction(weatherData, requestId) {
+    try {
+        const data = await fetchRiskJson(`${API_BASE}/api/ml/predict`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(weatherData)
+            body: JSON.stringify({ ...weatherData, require_fresh_weather: true })
         });
-        const data = await response.json();
-        
+        if (requestId !== currentRiskRequest) return;
+        const observedAt = riskObservationTime(data.observed_at);
+        if (data.success !== true || observedAt === null || !Number.isFinite(data.risk_percent)
+            || !Number.isFinite(data.confidence) || typeof data.risk_level !== 'string') {
+            throw new Error('Risk result unavailable');
+        }
         updatePredictionDisplay(data);
-        
-        // Also get quantum prediction
+        riskExpiryTimer = setTimeout(() => {
+            if (requestId === currentRiskRequest) clearCurrentRisk('This weather observation expired. Risk cannot be verified.');
+        }, Math.max(0, observedAt + MAX_WEATHER_AGE_MS - Date.now()));
         getQuantumPrediction(weatherData);
     } catch (error) {
+        if (requestId !== currentRiskRequest) return;
         console.error('Prediction failed:', error);
+        clearCurrentRisk('There is not enough current weather or pavement data to estimate ice risk.');
     }
 }
 
@@ -680,18 +711,18 @@ function updateWeatherDisplay(data) {
     }
     
     // Update temperature - round to 1 decimal place
-    const temp = data.temperature || data.temp;
-    const tempText = temp ? Math.round(temp * 10) / 10 : '--';
+    const temp = data.temperature ?? data.temp;
+    const tempText = Number.isFinite(temp) ? Math.round(temp * 10) / 10 : '--';
     document.getElementById('temp-text').textContent = `${tempText}°F`;
     
     // Update humidity - round to whole number
     const humidity = data.humidity;
-    const humidityText = humidity ? Math.round(humidity) : '--';
+    const humidityText = Number.isFinite(humidity) ? Math.round(humidity) : '--';
     document.getElementById('humidity-text').textContent = `${humidityText}%`;
     
     // Update wind - round to 1 decimal place
-    const wind = data.wind_speed || data.wind;
-    const windText = wind ? Math.round(wind * 10) / 10 : '--';
+    const wind = data.wind_speed ?? data.wind;
+    const windText = Number.isFinite(wind) ? Math.round(wind * 10) / 10 : '--';
     document.getElementById('wind-text').textContent = `${windText} mph`;
 }
 
@@ -736,7 +767,7 @@ function updatePredictionDisplay(data) {
 
     if (riskActionText) {
         if (riskValue < 30) {
-            riskActionText.textContent = 'Conditions look manageable, but continue watching bridges, shaded roads, and overnight cooling spots.';
+            riskActionText.textContent = 'Estimated risk is low, not an all-clear. Watch for ice on bridges and shaded roads.';
         } else if (riskValue < 60) {
             riskActionText.textContent = 'Use extra caution on bridges, ramps, and untreated roads. Allow more stopping distance and reduce speed.';
         } else if (riskValue < 80) {

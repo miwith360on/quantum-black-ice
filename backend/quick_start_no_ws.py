@@ -33,6 +33,7 @@ from precipitation_type_service import PrecipitationTypeService
 from bridge_freeze_calculator import BridgeFreezeCalculator
 from overnight_cooling_predictor import OvernightCoolingPredictor
 from recent_precipitation_tracker import RecentPrecipitationTracker
+from ice_risk_inputs import RiskInputError, observed_timestamp, read_number, score_current_risk
 
 load_dotenv()
 
@@ -197,6 +198,7 @@ def get_current_weather():
         
         # Get base weather data
         weather_data = weather_service.get_current_weather(lat, lon)
+        weather_data['timestamp'] = observed_timestamp(weather_data.get('timestamp'))
         freshness_tracker.update_timestamp('weather_api')
         sources_used.append('weather_api')
         
@@ -204,14 +206,27 @@ def get_current_weather():
         try:
             noaa_data = noaa_service.get_current_observations(lat, lon)
             if noaa_data:
-                weather_data.update(noaa_data)
+                noaa_observed_at = observed_timestamp(noaa_data.get('timestamp'))
+                weather_data.update({k: v for k, v in noaa_data.items() if v is not None and k != 'timestamp'})
+                weather_data['timestamp'] = min(weather_data['timestamp'], noaa_observed_at)
                 freshness_tracker.update_timestamp('noaa')
                 sources_used.append('noaa')
         except:
             pass
         
         # Enhance with advanced calculations
+        # The enhancer can calculate a dew point, but its generic defaults
+        # must not manufacture moisture inputs for the risk score.
+        read_number(weather_data.get('temperature'), 'air temperature', -160, 150)
+        read_number(weather_data.get('precipitation'), 'precipitation', 0, 1000)
+        source_dew = weather_data.get('dew_point')
+        if source_dew is None:
+            read_number(weather_data.get('humidity'), 'humidity or dew point', 0, 100)
+        else:
+            read_number(source_dew, 'dew point', -180, 150)
         weather_data = weather_calculator.enhance_weather_data(weather_data)
+        if source_dew is not None:
+            weather_data['dew_point'] = source_dew
         
         # Add data freshness info
         freshness_info = freshness_tracker.calculate_overall_confidence(
@@ -224,7 +239,9 @@ def get_current_weather():
         log_api_request(logger, '/api/weather/current', {'lat': lat, 'lon': lon}, duration_ms)
         log_performance(logger, 'weather_fetch', duration_ms, {'source': 'openmeteo'})
         
-        return jsonify(weather_data)
+        return jsonify(weather_data), 200, {'Cache-Control': 'no-store'}
+    except RiskInputError as e:
+        return jsonify({'error': str(e)}), 503, {'Cache-Control': 'no-store'}
     except Exception as e:
         duration_ms = (time.time() - start_time) * 1000
         log_error(logger, e, {'endpoint': '/api/weather/current', 'lat': lat, 'lon': lon})
@@ -232,20 +249,16 @@ def get_current_weather():
 
 @app.route('/api/ml/predict', methods=['POST'])
 def ml_predict():
-    """ML prediction endpoint"""
+    """Return a risk estimate only when the required inputs are available."""
     try:
-        data = request.get_json()
-        
-        # Use quantum predictor as fallback for ML
-        prediction = quantum_predictor.predict(data)
-        
-        return jsonify({
-            'success': True,
-            'prediction': prediction,
-            'model': 'quantum_fallback'
-        })
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        data = request.get_json(silent=True)
+        result = score_current_risk(
+            data, BridgeFreezeCalculator._dew_point_f,
+            require_timestamp=isinstance(data, dict) and data.get('require_fresh_weather') is True,
+        )
+        return jsonify(result), 200, {'Cache-Control': 'no-store'}
+    except RiskInputError as e:
+        return jsonify({'success': False, 'risk_level': 'Unavailable', 'error': str(e)}), 422, {'Cache-Control': 'no-store'}
 
 @app.route('/api/quantum/predict', methods=['POST'])
 def quantum_predict():

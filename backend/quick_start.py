@@ -34,6 +34,7 @@ from bridge_freeze_calculator import BridgeFreezeCalculator
 from bridge_finder import BridgeFinder
 from overnight_cooling_predictor import OvernightCoolingPredictor
 from recent_precipitation_tracker import RecentPrecipitationTracker
+from ice_risk_inputs import RiskInputError, observed_timestamp, read_number, score_current_risk
 
 load_dotenv()
 
@@ -207,25 +208,43 @@ def get_current_weather():
                     'precipitation': meteo_data['precipitation'],
                     'weather_code': meteo_data['weather_code'],
                     'location': {'lat': lat, 'lon': lon},
-                    'source': 'OpenMeteo'
+                    'source': 'OpenMeteo',
+                    'timestamp': meteo_data.get('time')
                 }
         
         if not weather_data:
             return jsonify({'error': 'Unable to fetch weather data'}), 500
         
+        weather_data['timestamp'] = observed_timestamp(weather_data.get('timestamp'))
+
         # Try NOAA for US locations
         try:
             noaa_data = noaa_service.get_current_observations(lat, lon)
             if noaa_data:
-                # Don't let missing NOAA readings (None) wipe out good values
-                weather_data.update({k: v for k, v in noaa_data.items() if v is not None})
-        except:
+                noaa_observed_at = observed_timestamp(noaa_data.get('timestamp'))
+                # Age the mix by its oldest input: precipitation still comes from the base source.
+                weather_data.update({k: v for k, v in noaa_data.items() if v is not None and k != 'timestamp'})
+                weather_data['timestamp'] = min(weather_data['timestamp'], noaa_observed_at)
+        except Exception:
             pass
         
         # Enhance with calculations
+        # The enhancer can calculate a dew point, but its generic defaults
+        # must not manufacture moisture inputs for the risk score.
+        read_number(weather_data.get('temperature'), 'air temperature', -160, 150)
+        read_number(weather_data.get('precipitation'), 'precipitation', 0, 1000)
+        source_dew = weather_data.get('dew_point')
+        if source_dew is None:
+            read_number(weather_data.get('humidity'), 'humidity or dew point', 0, 100)
+        else:
+            read_number(source_dew, 'dew point', -180, 150)
         weather_data = weather_calculator.enhance_weather_data(weather_data)
+        if source_dew is not None:
+            weather_data['dew_point'] = source_dew
         
-        return jsonify(weather_data)
+        return jsonify(weather_data), 200, {'Cache-Control': 'no-store'}
+    except RiskInputError as e:
+        return jsonify({'error': str(e)}), 503, {'Cache-Control': 'no-store'}
     except Exception as e:
         print(f"❌ Weather endpoint error: {e}")
         return jsonify({'error': str(e)}), 500
@@ -251,50 +270,16 @@ def _black_ice_score(temp_f, humidity, dew_f=None, precip=0.0, road_f=None):
 # ML prediction endpoint with flexible input
 @app.route('/api/ml/predict', methods=['POST'])
 def ml_predict():
-    """Get AI/ML prediction with flexible input handling"""
-    start_time = time.time()
+    """Return a risk estimate only when the required inputs are available."""
     try:
-        data = request.get_json(force=True)
-        logger.debug("ML prediction request", extra={'data': data})
-
-        # Accept flexible key names. Keep real zeros (0°F is a real reading, not "missing").
-        temp = _first_present(data, "temperature", "temp")
-        if temp is None:
-            return jsonify({"success": False, "error": "temperature (°F) required"}), 400
-        temp = float(temp)
-        humidity = float(_first_present(data, "humidity", default=70))
-        dew = _first_present(data, "dew_point", "dew")
-        if dew is None:
-            dew = BridgeFreezeCalculator._dew_point_f(temp, humidity)
-        dew = float(dew)
-        surface = float(_first_present(data, "road_temp", default=temp))
-        try:
-            precip = float(_first_present(data, "precipitation", default=0) or 0)
-        except (TypeError, ValueError):
-            precip = 0.0
-
-        score = _black_ice_score(temp, humidity, dew, precip, surface)
-        freeze_risk, percent, level, spread = score['risk'], score['percent'], score['level'], score['spread']
-
-        # Confidence: we know more when we have a measured road temp and a real dew point
-        confidence = 70 + (15 if "road_temp" in data else 0) + (10 if _first_present(data, "dew_point", "dew") is not None else 0)
-
-        return jsonify({
-            "success": True,
-            "risk": freeze_risk,
-            "risk_percent": percent,
-            "risk_level": level,
-            "confidence": confidence,
-            "prediction": level,
-            "factors": {"road_temp_f": round(surface, 1), "dew_point_spread_f": round(spread, 1), "wet_road": precip > 0},
-            "message": f"{level} black ice risk: road about {surface:.0f}°F, " + (
-                "wet road" if precip > 0 else
-                "air near saturation" if spread <= 3 else "dry air")
-        }), 200
-
-    except Exception as e:
-        print("❌ ML Predict Error:", e)
-        return jsonify({"success": False, "error": str(e)}), 400
+        data = request.get_json(silent=True)
+        result = score_current_risk(
+            data, BridgeFreezeCalculator._dew_point_f,
+            require_timestamp=isinstance(data, dict) and data.get('require_fresh_weather') is True,
+        )
+        return jsonify(result), 200, {'Cache-Control': 'no-store'}
+    except RiskInputError as e:
+        return jsonify({'success': False, 'risk_level': 'Unavailable', 'error': str(e)}), 422, {'Cache-Control': 'no-store'}
 
 @app.route('/api/ml/model-info', methods=['GET'])
 def ml_model_info():

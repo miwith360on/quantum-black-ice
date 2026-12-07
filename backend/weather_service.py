@@ -6,7 +6,7 @@ Handles communication with OpenWeatherMap API
 import requests
 import math
 from typing import Dict, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 
 logging.basicConfig(level=logging.INFO)
@@ -72,7 +72,7 @@ class WeatherService:
                 'precipitation': data.get('rain', {}).get('1h', 0) + data.get('snow', {}).get('1h', 0),
                 'weather': data['weather'][0]['main'],
                 'description': data['weather'][0]['description'],
-                'timestamp': datetime.fromtimestamp(data['dt']).isoformat(),
+                'timestamp': datetime.fromtimestamp(data['dt'], timezone.utc).isoformat(),
                 'location': data['name']
             }
             
