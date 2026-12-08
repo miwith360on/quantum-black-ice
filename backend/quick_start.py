@@ -8,7 +8,7 @@ Deployed on Railway - Auto-updates from GitHub
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 from flask_socketio import SocketIO
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import os
 import time
 import requests
@@ -373,79 +373,117 @@ def get_weather_alerts():
 # QFPM - Quantum Freeze Probability Matrix
 @app.route('/api/qfpm/predict', methods=['POST'])
 def qfpm_predict():
-    """Generate freeze probability matrix for next 30-90 minutes"""
-    data = request.json
-    
-    if not data or 'weather_data' not in data:
+    """30/60/90-minute black ice outlook, using the same score as the main risk circle."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('weather_data'), dict):
         return jsonify({'error': 'Weather data required'}), 400
-    
-    # Use the statistical prediction when the quantum model isn't loaded
-    if qfpm is None:
-        return _qfpm_statistical(data)
+    summary = _short_term_outlook(data['weather_data'], data.get('lat'), data.get('lon'))
+    if summary is None:
+        return jsonify({'error': 'temperature required'}), 400
+    return jsonify({'success': True, 'summary': summary, 'method': summary['method'],
+                    'timestamp': datetime.now().isoformat()}), 200, {'Cache-Control': 'no-store'}
 
+
+_trend_cache = {}
+
+
+def _hourly_trend(lat, lon):
+    """Next few hours of Open-Meteo forecast (cached 15 min). None if unavailable."""
     try:
-        weather_data = data['weather_data']
-        grid_size = data.get('grid_size', 5)
-        freeze_matrix = qfpm.predict_freeze_matrix(weather_data, grid_size)
-        summary = qfpm.get_freeze_risk_summary(freeze_matrix)
-        return jsonify({
-            'success': True,
-            'freeze_matrix': {
-                '30min': freeze_matrix['30min'].tolist(),
-                '60min': freeze_matrix['60min'].tolist(),
-                '90min': freeze_matrix['90min'].tolist(),
-                'forecast_windows': freeze_matrix['forecast_windows']
-            },
-            'summary': summary,
-            'method': 'quantum',
-            'timestamp': freeze_matrix['timestamp']
-        })
+        lat, lon = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return None
+    key = (round(lat, 2), round(lon, 2))
+    cached = _trend_cache.get(key)
+    if cached and time.time() - cached[0] < 15 * 60:
+        return cached[1]
+    try:
+        hours = _openmeteo_hourly(lat, lon, hours=4)
     except Exception as e:
-        # Quantum model failed: fall back instead of leaving the card broken
-        app.logger.warning(f"QFPM failed, using statistical fallback: {e}")
-        return _qfpm_statistical(data)
+        app.logger.warning(f"Short-term trend unavailable: {e}")
+        return None
+    if len(hours) < 3 or any(h.get('temperature') is None for h in hours[:3]):
+        return None
+    _trend_cache[key] = (time.time(), hours)
+    return hours
 
 
-def _statistical_freeze_summary(weather_data):
-    """Simple, explainable 30/60/90-minute freeze chance from current weather (°F, mph). None if no temperature."""
-    temp = weather_data.get('temperature')
+def _forecast_at(hours, field, minutes_ahead):
+    """Linear interpolation of an hourly field, minutes from now."""
+    now = datetime.now()
+    pos = (now.minute + minutes_ahead) / 60.0      # hours[0] is the current hour
+    i = min(int(pos), len(hours) - 2)
+    a, b = hours[i].get(field), hours[i + 1].get(field)
+    if a is None or b is None:
+        return a if a is not None else b
+    return a + (b - a) * (pos - i)
+
+
+def _short_term_outlook(weather_data, lat=None, lon=None):
+    """
+    Projects the main black ice score forward. Air and road temperature move with the
+    hourly forecast trend; dew point too. With no forecast, the outlook stays at the
+    current score instead of inventing a trend. None if there is no temperature.
+    """
+    temp = _first_present(weather_data, 'temperature', 'temp')
     if temp is None:
         return None
     temp = float(temp)
-    humidity = float(_first_present(weather_data, 'humidity', default=50))
-    wind = float(_first_present(weather_data, 'wind_speed', default=5))
+    humidity = _first_present(weather_data, 'humidity', default=None)
+    dew = _first_present(weather_data, 'dew_point', 'dew', default=None)
+    if dew is None:
+        dew = BridgeFreezeCalculator._dew_point_f(temp, float(humidity) if humidity is not None else 70)
+    dew = float(dew)
+    road = _first_present(weather_data, 'road_temperature', 'road_temp', default=None)
+    road = float(road) if road is not None else temp
+    precip = float(_first_present(weather_data, 'precipitation', default=0) or 0)
 
-    base_risk = max(0, min(100, (35 - temp) * 10))   # 0% at 35°F and above, 100% at 25°F and below
-    humidity_factor = humidity / 100                  # needs moisture to make ice
-    wind_factor = max(0.5, 1 - (wind / 20))           # wind keeps pavement near air temp
+    hours = _hourly_trend(lat if lat is not None else weather_data.get('lat'),
+                          lon if lon is not None else weather_data.get('lon'))
+    probs = {}
+    for m in (30, 60, 90):
+        d_temp = d_dew = 0.0
+        p = precip
+        if hours:
+            t_now, t_then = _forecast_at(hours, 'temperature', 0), _forecast_at(hours, 'temperature', m)
+            dw_now, dw_then = _forecast_at(hours, 'dew_point', 0), _forecast_at(hours, 'dew_point', m)
+            if t_now is not None and t_then is not None:
+                d_temp = t_then - t_now
+            if dw_now is not None and dw_then is not None:
+                d_dew = dw_then - dw_now
+            p = max(precip, _forecast_at(hours, 'precipitation', m) or 0)
+        score = _black_ice_score(temp + d_temp, humidity, dew + d_dew, p, road + d_temp)
+        probs[f'{m}_min'] = score['percent']
 
-    r30 = int(base_risk * 0.7 * humidity_factor * wind_factor)
-    r60 = int(base_risk * 0.85 * humidity_factor * wind_factor)
-    r90 = int(base_risk * 1.0 * humidity_factor * wind_factor)
-    top = max(r30, r60, r90)
-    level = 'CRITICAL' if top > 70 else 'HIGH' if top > 50 else 'MODERATE' if top > 30 else 'LOW'
+    top = max(probs.values())
+    level = 'CRITICAL' if top >= 80 else 'HIGH' if top >= 55 else 'MODERATE' if top >= 30 else 'LOW'
     color = {'CRITICAL': '#FF0000', 'HIGH': '#FF6B00', 'MODERATE': '#FFD700', 'LOW': '#00FF00'}[level]
-    peak = '90min' if r90 >= r60 and r90 >= r30 else ('60min' if r60 >= r30 else '30min')
+    peak = max(('30min', '60min', '90min'), key=lambda k: probs[k.replace('min', '_min')])
+    change = probs['90_min'] - probs['30_min']
+    trend = 'rising' if change >= 5 else 'falling' if change <= -5 else 'steady'
     return {
         'risk_level': level,
         'color': color,
-        'freeze_probability': {'30_min': r30, '60_min': r60, '90_min': r90},
+        'freeze_probability': probs,
         'peak_risk_time': peak,
-        'alert_message': f'📊 {level.title()} freeze risk in the next 90 minutes (based on current weather)',
-        'method': 'statistical',
+        'trend': trend,
+        'alert_message': (f'Black ice risk {trend} over the next 90 minutes' if hours else
+                          'Forecast trend unavailable: showing current risk'),
+        'method': 'trend' if hours else 'current',
     }
 
 
+# Kept for older callers
+def _statistical_freeze_summary(weather_data):
+    return _short_term_outlook(weather_data)
+
+
 def _qfpm_statistical(data):
-    summary = _statistical_freeze_summary(data.get('weather_data') or {})
+    summary = _short_term_outlook(data.get('weather_data') or {}, data.get('lat'), data.get('lon'))
     if summary is None:
         return jsonify({'error': 'temperature required'}), 400
-    return jsonify({
-        'success': True,
-        'summary': summary,
-        'method': 'statistical_fallback',
-        'timestamp': datetime.now().isoformat()
-    })
+    return jsonify({'success': True, 'summary': summary, 'method': summary['method'],
+                    'timestamp': datetime.now().isoformat()})
 
 # IoT Mesh Network - Initialize sensors
 @app.route('/api/mesh/initialize', methods=['POST'])
@@ -581,25 +619,10 @@ def advanced_predict():
         results['bifi'] = bifi_calc.calculate(weather_data)
         results['bifi']['interpretation'] = bifi_calc.get_bifi_interpretation(results['bifi']['bifi_score'])
         
-        # Generate QFPM; if the quantum model is missing or errors, use the statistical summary
-        qfpm_result = None
-        if qfpm is not None:
-            try:
-                freeze_matrix = qfpm.predict_freeze_matrix(weather_data)
-                qfpm_result = {
-                    '30min': freeze_matrix['30min'].tolist(),
-                    '60min': freeze_matrix['60min'].tolist(),
-                    '90min': freeze_matrix['90min'].tolist(),
-                    'summary': qfpm.get_freeze_risk_summary(freeze_matrix)
-                }
-            except Exception as e:
-                app.logger.warning(f"QFPM failed in advanced predict, using statistical: {e}")
-        if qfpm_result is None:
-            summary = _statistical_freeze_summary(weather_data)
-            if summary:
-                qfpm_result = {'summary': summary}
-        if qfpm_result is not None:
-            results['qfpm'] = qfpm_result
+        # Short-term outlook uses the same score as the main risk circle
+        outlook = _short_term_outlook(weather_data, lat, lon)
+        if outlook is not None:
+            results['qfpm'] = {'summary': outlook}
 
         # Get IoT mesh data if location provided
         if lat and lon:
@@ -1034,8 +1057,11 @@ def _openmeteo_hourly(lat, lon, hours=24):
            "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=auto&forecast_days=2")
     r = requests.get(url, timeout=10)
     r.raise_for_status()
-    h = r.json()['hourly']
-    now = datetime.now().strftime('%Y-%m-%dT%H:00')
+    body = r.json()
+    h = body['hourly']
+    # Times come back in the location's local time; compare against that, not the server clock
+    offset = timedelta(seconds=body.get('utc_offset_seconds', 0))
+    now = (datetime.now(timezone.utc) + offset).strftime('%Y-%m-%dT%H:00')
     start = next((i for i, t in enumerate(h['time']) if t >= now), 0)
     out = []
     for i in range(start, min(start + hours, len(h['time']))):

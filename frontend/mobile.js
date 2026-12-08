@@ -17,7 +17,7 @@ const WS_BASE = (typeof window !== 'undefined' && window.WS_BASE_URL)
     : (__WS_OVERRIDE || API_BASE);
 
 // App version for cache detection
-const APP_VERSION = '3.1.1';
+const APP_VERSION = '3.1.2';
 
 console.log('🔧 API_BASE configured as:', API_BASE);
 console.log('🌍 Current origin:', window.location.origin);
@@ -688,6 +688,8 @@ async function getPrediction(weatherData, requestId, pavement = null) {
         }
         const pavementExpiry = measured ? pavementTime + MAX_PAVEMENT_AGE_MS : Infinity;
         updatePredictionDisplay(data);
+        // Freeze watch projects this same score forward, with the same road temperature
+        void getQFPMPrediction({ ...weatherData, road_temperature: data.factors?.road_temp_f });
         riskExpiryTimer = setTimeout(() => {
             if (requestId !== currentRiskRequest) return;
             if (pavementExpiry < weatherExpiry && Date.now() < weatherExpiry) {
@@ -1026,7 +1028,6 @@ async function getAdvancedPredictions(weatherData) {
             
             if (data.success) {
                 updateBIFIDisplay(data.predictions.bifi);
-                updateQFPMDisplay(data.predictions.qfpm);
                 if (data.predictions.mesh) {
                     updateMeshDisplay(data.predictions.mesh);
                 }
@@ -1045,7 +1046,6 @@ async function getAdvancedPredictions(weatherData) {
     // Fallback: Call endpoints individually
     console.log('⚠️ Using fallback individual endpoints');
     await getBIFIPrediction(weatherData);
-    await getQFPMPrediction(weatherData);
     if (!window.sensorsInitialized && currentLocation.lat) {
         initializeMeshNetwork();
     }
@@ -1219,41 +1219,16 @@ async function getQFPMPrediction(weatherData, retryCount = 0) {
 // Show QFPM fallback UI when prediction fails.
 // Uses the real current weather. If there is no temperature, show nothing rather than a made-up number.
 function showQFPMFallback(errorMessage, weatherData) {
+    // Never guess with a different formula: that is how the numbers stopped agreeing.
     const qfpmAlert = document.getElementById('qfpm-alert');
-    const temp = weatherData?.temperature;
-    const humidity = weatherData?.humidity ?? 70;
-    const wind = weatherData?.wind_speed ?? 5;
-
-    if (temp == null || isNaN(temp)) {
-        if (qfpmAlert) qfpmAlert.textContent = '⚠️ Short-term freeze watch unavailable (no temperature yet)';
-        ['30', '60', '90'].forEach(m => {
-            const el = document.getElementById(`qfpm-${m}`);
-            const bar = document.getElementById(`qfpm-${m}-bar`);
-            if (el) el.textContent = '--%';
-            if (bar) bar.style.width = '0%';
-        });
-        console.warn('⚠️ QFPM fallback skipped, no temperature:', errorMessage);
-        return;
-    }
-
-    // Same simple model as the server fallback: risk rises as temp drops toward and below freezing
-    const base = Math.max(0, Math.min(100, (35 - temp) * 10));
-    const humidityFactor = humidity / 100;
-    const windFactor = Math.max(0.5, 1 - wind / 20);
-    const r30 = Math.round(base * 0.7 * humidityFactor * windFactor);
-    const r60 = Math.round(base * 0.85 * humidityFactor * windFactor);
-    const r90 = Math.round(base * humidityFactor * windFactor);
-
-    if (qfpmAlert) {
-        qfpmAlert.textContent = `ℹ️ Estimated from current weather (${Math.round(temp)}°F)`;
-        qfpmAlert.style.borderColor = '#FFA500';
-        qfpmAlert.style.backgroundColor = 'rgba(255, 165, 0, 0.1)';
-    }
-    updateForecastItem('30', r30);
-    updateForecastItem('60', r60);
-    updateForecastItem('90', r90);
-
-    console.warn('⚠️ Using fallback QFPM estimation:', errorMessage);
+    if (qfpmAlert) qfpmAlert.textContent = '⚠️ Freeze watch unavailable right now. See the main risk above.';
+    ['30', '60', '90'].forEach(m => {
+        const el = document.getElementById(`qfpm-${m}`);
+        const bar = document.getElementById(`qfpm-${m}-bar`);
+        if (el) el.textContent = '--%';
+        if (bar) bar.style.width = '0%';
+    });
+    console.warn('⚠️ Freeze watch unavailable:', errorMessage);
 }
 
 // Clear QFPM error state

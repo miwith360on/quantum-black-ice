@@ -10,6 +10,11 @@ Bridges don't move, so results are cached by area: the first lookup fetches a
 whole ~11 km block (plus a margin) and keeps it for a week, in memory and on
 disk. Later lookups anywhere in that block are instant, and if OpenStreetMap is
 slow or down, an older saved copy is used instead of showing nothing.
+
+A saved list for Southeast Michigan ships with the app (data/bridges_seed.json,
+rebuilt monthly by a GitHub Action). Inside that area bridges show instantly,
+even right after a deploy wipes the disk cache, and OpenStreetMap is only asked
+in the background for fresher data.
 """
 
 import json
@@ -50,16 +55,20 @@ TILE_DEG = 0.1                             # cache blocks of ~11 km x 8 km
 MARGIN_M = 9000                            # each block also covers 9 km around it
 CACHE_PATH = os.getenv('BRIDGE_CACHE_PATH', '/tmp/black_ice_bridge_cache.json')
 MAX_POINTS_PER_BRIDGE = 25
+SEED_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'bridges_seed.json')
 FEET_PER_METER = 3.28084
 METERS_PER_MILE = 1609.344
 
 
 class BridgeFinder:
-    def __init__(self, session: Optional[requests.Session] = None, cache_path: Optional[str] = CACHE_PATH):
+    def __init__(self, session: Optional[requests.Session] = None, cache_path: Optional[str] = CACHE_PATH,
+                 seed_path: Optional[str] = SEED_PATH):
         self.session = session or requests.Session()
         self.cache_path = cache_path
         self._lock = threading.Lock()
         self._cache: Dict[str, list] = self._load_disk_cache()
+        self._seed_bbox, self._seed = self._load_seed(seed_path)
+        self._refreshing = set()
 
     # ---------- public ----------
 
@@ -79,6 +88,10 @@ class BridgeFinder:
 
         if fresh:
             all_bridges, from_cache, stale = entry[1], True, False
+        elif self._in_seed(lat, lon):
+            # Saved list answers right away; fetch fresher data without making the user wait
+            all_bridges, from_cache, stale = (entry[1] if entry else self._seed), True, False
+            self._refresh_in_background(key)
         else:
             data = self._query_overpass_bbox(self._tile_bbox(key))
             if data is not None:
@@ -106,6 +119,54 @@ class BridgeFinder:
         results.sort(key=lambda x: x['distance_m'])
         return {'bridges': results[:limit], 'total_found': len(results),
                 'source': 'OpenStreetMap', 'cached': from_cache, 'stale': stale}
+
+    # ---------- saved list ----------
+
+    @staticmethod
+    def _load_seed(path):
+        if not path:
+            return None, []
+        try:
+            with open(path) as f:
+                data = json.load(f)
+            bridges = data['bridges']
+            for b in bridges:
+                b['geometry'] = [tuple(p) for p in b['geometry']]
+            logger.info(f"Loaded {len(bridges)} saved bridges")
+            return tuple(data['bbox']), bridges
+        except FileNotFoundError:
+            return None, []
+        except Exception as e:
+            logger.warning(f"Saved bridge list unreadable: {e}")
+            return None, []
+
+    def _in_seed(self, lat, lon) -> bool:
+        if not self._seed_bbox or not self._seed:
+            return False
+        south, west, north, east = self._seed_bbox
+        return south <= lat <= north and west <= lon <= east
+
+    def _refresh_in_background(self, key):
+        with self._lock:
+            if key in self._refreshing:
+                return
+            self._refreshing.add(key)
+
+        def work():
+            try:
+                data = self._query_overpass_bbox(self._tile_bbox(key))
+                if data is not None:
+                    bridges = self._parse(data)
+                    with self._lock:
+                        self._cache[key] = [time.time(), bridges]
+                    self._save_disk_cache()
+            except Exception as e:
+                logger.warning(f"Background bridge refresh failed: {e}")
+            finally:
+                with self._lock:
+                    self._refreshing.discard(key)
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------- area cache ----------
 
