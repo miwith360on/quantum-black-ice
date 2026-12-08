@@ -16,7 +16,7 @@ from bridge_finder import BridgeFinder  # noqa: E402
 
 # Metro Detroit plus Ann Arbor, Flint, Port Huron and Monroe
 BBOX = (41.70, -84.40, 43.20, -82.40)   # south, west, north, east
-CHUNK = 0.5
+CHUNK = 0.25
 POINTS_PER_BRIDGE = 10
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'backend', 'data', 'bridges_seed.json')
 
@@ -32,16 +32,16 @@ def main():
             box = (lat, lon, min(lat + CHUNK, north), min(lon + CHUNK, east))
             data = None
             for attempt in range(4):
-                data = finder._query_overpass_bbox(box)
+                data = finder._query_overpass_bbox(box, timeout=150)
                 if data is not None:
                     break
-                time.sleep(30 * (attempt + 1))
+                time.sleep(45 * (attempt + 1))
             if data is None:
                 sys.exit(f'Overpass failed for {box}; keeping the old file')
             ways = [e for e in data.get('elements', []) if e.get('type') == 'way']
             raw.extend(ways)
             print(f'{box}: {len(ways)} bridge ways', flush=True)
-            time.sleep(5)   # be polite to the free servers
+            time.sleep(3)   # be polite to the free servers
             lon += CHUNK
         lat += CHUNK
 

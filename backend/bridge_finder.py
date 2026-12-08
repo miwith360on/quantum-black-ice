@@ -33,6 +33,7 @@ OVERPASS_URLS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ]
 
 # Roads that cars use. Anything else (footway, cycleway, path, railway...) is skipped.
@@ -212,21 +213,21 @@ class BridgeFinder:
 
     # ---------- Overpass ----------
 
-    def _build_query(self, bbox) -> str:
+    def _build_query(self, bbox, server_timeout: int = 25) -> str:
         south, west, north, east = bbox
         return f"""
-        [out:json][timeout:25];
+        [out:json][timeout:{server_timeout}];
         way["bridge"~"^(yes|viaduct|movable|cantilever|trestle)$"]
            ["highway"~"^({DRIVABLE_HIGHWAYS})$"]
            ({south:.5f},{west:.5f},{north:.5f},{east:.5f});
         out tags geom;
         """
 
-    def _query_overpass_bbox(self, bbox) -> Optional[Dict]:
-        query = self._build_query(bbox)
+    def _query_overpass_bbox(self, bbox, timeout: int = 20) -> Optional[Dict]:
+        query = self._build_query(bbox, server_timeout=max(25, timeout - 5))
         for url in OVERPASS_URLS:
             try:
-                resp = self.session.post(url, data={'data': query}, timeout=20,
+                resp = self.session.post(url, data={'data': query}, timeout=timeout,
                                          headers={'User-Agent': 'QuantumBlackIce/1.0'})
                 if resp.status_code == 200:
                     return resp.json()
