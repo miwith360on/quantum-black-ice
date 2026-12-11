@@ -1,5 +1,5 @@
 // Service Worker for PWA - Offline Support & Caching
-const CACHE_NAME = 'black-ice-v1.13.0';
+const CACHE_NAME = 'black-ice-v1.13.1';
 const API_CACHE_NAME = 'black-ice-api-v1.3';
 
 // Assets to cache immediately

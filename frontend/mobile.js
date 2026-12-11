@@ -218,7 +218,13 @@ function initializeMap() {
     
     // Base map in the style chosen in Settings
     applyBaseLayer();
-    L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(map);
+    const credits = L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(map);
+    // Credits stay on one short line; a tap shows them in full
+    const creditsEl = credits.getContainer();
+    L.DomEvent.disableClickPropagation(creditsEl);
+    creditsEl.addEventListener('click', (e) => {
+        if (e.target.tagName !== 'A') creditsEl.classList.toggle('expanded');
+    });
     
     console.log('🗺️ Map initialized');
 }
@@ -2632,7 +2638,7 @@ async function fetchRadarLayer() {
         let layer;
         if (!Number.isFinite(lat) || inContiguousUS(lat, lng)) {
             layer = L.tileLayer(`https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png?_=${Date.now()}`, {
-                opacity: 0.6, zIndex: 5, attribution: 'Radar: Iowa Environmental Mesonet (NWS NEXRAD)'
+                opacity: 0.6, zIndex: 5, attribution: 'Radar: IEM / NWS'
             });
         } else {
             const res = await fetch('https://api.rainviewer.com/public/weather-maps.json');
@@ -2822,6 +2828,20 @@ async function fetchRoadRisks() {
 
 const VIEWS = ['home', 'map', 'forecast', 'alerts', 'settings'];
 
+// Fit the full-screen map exactly between the header and the tab bar, whatever their real
+// height on this phone (notch, home bar, larger text), so nothing on the map sits under them.
+function fitMapView() {
+    const header = document.querySelector('.mobile-header');
+    const nav = document.querySelector('.bottom-nav');
+    const root = document.documentElement.style;
+    if (header) root.setProperty('--map-top', `${Math.max(0, Math.round(header.getBoundingClientRect().bottom))}px`);
+    if (nav) root.setProperty('--map-bottom', `${Math.max(0, Math.round(window.innerHeight - nav.getBoundingClientRect().top))}px`);
+    if (map) map.invalidateSize();
+}
+['resize', 'orientationchange'].forEach(evt => window.addEventListener(evt, () => {
+    if (currentView === 'map') setTimeout(fitMapView, 100);
+}));
+
 function switchView(view) {
     if (!VIEWS.includes(view)) view = 'home';
     currentView = view;
@@ -2831,7 +2851,8 @@ function switchView(view) {
     window.scrollTo({ top: 0 });
 
     if (view === 'map' && map) {
-        setTimeout(() => map.invalidateSize(), 50);
+        requestAnimationFrame(fitMapView);
+        setTimeout(fitMapView, 300);
         applyMapLayers();
     } else if (view === 'forecast') {
         ForecastTab.load();
