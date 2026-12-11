@@ -89,10 +89,10 @@ class RoadRiskAnalyzer:
             return risk_features
             
         except requests.exceptions.Timeout:
-            logger.error("⏱️ Overpass API timeout")
+            logger.warning("⏱️ Overpass API timeout")
             return self._empty_result()
         except requests.exceptions.RequestException as e:
-            logger.error(f"❌ Overpass API error: {e}")
+            logger.warning(f"Overpass API unavailable: {type(e).__name__}")
             return self._empty_result()
         except Exception as e:
             logger.error(f"❌ Road analysis error: {e}")
