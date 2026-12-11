@@ -35,15 +35,13 @@ try {
     }
 } catch(e) { /* ignore */ }
 
-// Theme toggle
-const themeBtn = document.getElementById('theme-btn');
-if (themeBtn) {
-    themeBtn.addEventListener('click', () => {
-        document.documentElement.classList.toggle('theme-light');
-        const nowLight = document.documentElement.classList.contains('theme-light');
-        console.log('🎨 Theme switched to', nowLight ? 'light' : 'dark');
-    });
+// Dark mode comes from Settings (applied before anything draws)
+function applyTheme(settings = AppSettings.get()) {
+    document.documentElement.classList.toggle('theme-light', !settings.darkMode);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', settings.darkMode ? '#1a1a2e' : '#f1f5f9');
 }
+applyTheme();
 
 // Check if accuracy upgrades are available
 if (typeof getAccuracyUpgrades !== 'function') {
@@ -72,8 +70,11 @@ let temperatureLayer = null;
 let windLayer = null;
 let satelliteLayer = null;
 let trafficLayer = null;
-let roadRiskMarkers = [];
+
 let currentView = 'home';
+let baseLayer = null;
+// Where the current location came from; GPS tracking only moves the app when this is 'gps'
+let locationSource = 'gps';
 
 // Initialize app when DOM is ready
 document.addEventListener('DOMContentLoaded', () => {
@@ -92,11 +93,17 @@ async function initializeApp() {
     // Initialize map
     initializeMap();
     
-    // Show manual location option immediately
-    showManualLocationPrompt();
-    
-    // Try to get user location (will override manual if successful)
-    getUserLocation();
+    const settings = AppSettings.get();
+    if (settings.startLocation === 'home' && settings.home) {
+        // Start at the saved home (Settings > Locations)
+        setLocation(settings.home.lat, settings.home.lng, settings.home.name, 'home');
+    } else {
+        // Show manual location option immediately
+        showManualLocationPrompt();
+
+        // Try to get user location (will override manual if successful)
+        getUserLocation();
+    }
     
     // Initialize WebSocket
     initializeWebSocket();
@@ -106,7 +113,12 @@ async function initializeApp() {
     
     // Setup event listeners
     setupEventListeners();
-    
+    SettingsTab.init();
+    AppSettings.onChange(onSettingsChanged);
+
+    // Open on the tab chosen in Settings
+    switchView(settings.startTab);
+
     // Start periodic updates
     startPeriodicUpdates();
     
@@ -114,13 +126,6 @@ async function initializeApp() {
     initBatteryMonitoring();
     precacheAssets();
     startBackgroundLocationTracking();
-    
-    // Load 24-hour forecast on startup (after location is set)
-    setTimeout(() => {
-        if (currentLocation.lat && currentLocation.lng) {
-            fetch24HourRiskForecast();
-        }
-    }, 3000);
     
     console.log('✅ App initialized successfully');
 }
@@ -211,10 +216,9 @@ function initializeMap() {
         attributionControl: false
     }).setView([42.3314, -83.0458], 10); // Default to Detroit
     
-    // Add base tile layer
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19
-    }).addTo(map);
+    // Base map in the style chosen in Settings
+    applyBaseLayer();
+    L.control.attribution({ position: 'bottomleft', prefix: false }).addTo(map);
     
     console.log('🗺️ Map initialized');
 }
@@ -264,6 +268,7 @@ async function getUserLocation() {
     navigator.geolocation.getCurrentPosition(
         async (position) => {
             clearTimeout(locationTimeout);
+            locationSource = 'gps';
             currentLocation.lat = position.coords.latitude;
             currentLocation.lng = position.coords.longitude;
             
@@ -306,7 +311,7 @@ async function getUserLocation() {
             fetchWeatherData();
             
             // Fetch road risks if layer is enabled
-            if (document.getElementById('road-risk-layer').checked) {
+            if (AppSettings.get().mapLayers.hazards) {
                 fetchRoadRisks();
             }
         },
@@ -361,7 +366,7 @@ function showManualLocationPrompt() {
                         style="padding: 10px 20px; background: linear-gradient(135deg, #4F46E5, #06B6D4); color: white; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 14px;">
                     🔍 Search
                 </button>
-                <button onclick="useDefaultLocation()" 
+                <button onclick="useDemoLocation()" 
                         style="padding: 10px 16px; background: rgba(255,255,255,0.1); color: white; border: 1px solid rgba(255,255,255,0.2); border-radius: 8px; cursor: pointer; font-size: 14px;">
                     🎯 Demo
                 </button>
@@ -408,6 +413,7 @@ async function searchManualLocation() {
         if (data && data.length > 0) {
             currentLocation.lat = parseFloat(data[0].lat);
             currentLocation.lng = parseFloat(data[0].lon);
+            locationSource = 'manual';
             
             console.log('✅ Manual location set:', currentLocation);
             
@@ -446,7 +452,8 @@ async function searchManualLocation() {
 }
 
 // Use default demo location
-function useDefaultLocation() {
+function useDemoLocation() {
+    locationSource = 'demo';
     currentLocation.lat = 42.3314;
     currentLocation.lng = -83.0458;
     
@@ -476,7 +483,26 @@ function useDefaultLocation() {
 
 // Make functions globally accessible
 window.searchManualLocation = searchManualLocation;
-window.useDefaultLocation = useDefaultLocation;
+window.useDemoLocation = useDemoLocation;
+
+// Move the app to a saved place (home from Settings)
+function setLocation(lat, lng, label, source) {
+    locationSource = source;
+    currentLocation.lat = lat;
+    currentLocation.lng = lng;
+    updateLocationText(label);
+    map.setView([lat, lng], 12);
+    if (userMarker) map.removeLayer(userMarker);
+    userMarker = L.marker([lat, lng], {
+        icon: L.divIcon({
+            className: 'user-location-marker',
+            html: '<div style="background: #10B981; width: 16px; height: 16px; border-radius: 50%; border: 3px solid white; box-shadow: 0 2px 8px rgba(0,0,0,0.3);"></div>',
+            iconSize: [22, 22]
+        })
+    }).addTo(map);
+    fetchWeatherData();
+    if (AppSettings.get().mapLayers.hazards) fetchRoadRisks();
+}
 
 // Reverse geocode to get location name
 async function reverseGeocode(lat, lng) {
@@ -515,7 +541,6 @@ function initializeWebSocket() {
     socket.on('connect', () => {
         console.log('✅ WebSocket connected:', socket.id);
         updateConnectionStatus(true);
-        addActivityItem('Connected to live stream');
         
         // Subscribe to current location
         if (currentLocation.lat && currentLocation.lng) {
@@ -526,36 +551,26 @@ function initializeWebSocket() {
     socket.on('disconnect', () => {
         console.log('❌ WebSocket disconnected');
         updateConnectionStatus(false);
-        addActivityItem('Disconnected from live stream');
     });
     
     socket.on('weather_update', (data) => {
         console.log('🌤️ Weather update:', data);
         updateWeatherDisplay(data);
-        addActivityItem(`Weather updated: ${data.temperature}°F`);
     });
     
     socket.on('prediction_update', (data) => {
         console.log('🤖 Prediction update:', data);
         // The current card is updated only by the location-scoped weather request.
-        addActivityItem(`Risk level: ${data.risk_level}`);
     });
     
     socket.on('radar_update', (data) => {
         console.log('📡 Radar update:', data);
         updateRadarLayers(data);
-        addActivityItem('Radar data updated');
     });
     
     socket.on('weather_alert', (data) => {
         console.log('⚠️ Weather alert:', data);
         showAlert(data.message, data.severity);
-        addActivityItem(`Alert: ${data.message}`);
-        
-        // Vibrate if supported
-        if ('vibrate' in navigator) {
-            navigator.vibrate([200, 100, 200]);
-        }
     });
     
     socket.on('connect_error', (error) => {
@@ -600,6 +615,7 @@ function riskObservationTime(value, now = Date.now()) {
 
 function clearCurrentRisk(message, loading = false) {
     clearTimeout(riskExpiryTimer);
+    DriverAlerts.update('current', null);
     document.getElementById('risk-circle').className = 'risk-circle';
     document.getElementById('risk-percentage').textContent = '--';
     document.getElementById('risk-label').textContent = loading ? 'Updating risk…' : 'Risk unavailable';
@@ -641,6 +657,7 @@ async function fetchWeatherData() {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
     const requestId = ++currentRiskRequest;
     clearCurrentRisk('Checking the latest weather and nearby pavement readings.', true);
+    refreshOutlook();
     try {
         const data = await fetchRiskJson(`${API_BASE}/api/weather/current?lat=${lat}&lon=${lng}`);
         if (requestId !== currentRiskRequest) return;
@@ -654,7 +671,7 @@ async function fetchWeatherData() {
         if (requestId !== currentRiskRequest) return;
         console.error('Weather fetch failed:', error);
         clearCurrentRisk('Fresh weather data is unavailable. This is not an all-clear.');
-        for (const [id, value] of [['temp-text', '--°F'], ['humidity-text', '--%'], ['wind-text', '-- mph']]) {
+        for (const [id, value] of [['temp-text', fmtTemp(NaN)], ['humidity-text', '--%'], ['wind-text', fmtSpeed(NaN)]]) {
             document.getElementById(id).textContent = value;
         }
     }
@@ -688,6 +705,7 @@ async function getPrediction(weatherData, requestId, pavement = null) {
         }
         const pavementExpiry = measured ? pavementTime + MAX_PAVEMENT_AGE_MS : Infinity;
         updatePredictionDisplay(data);
+        DriverAlerts.update('current', data);
         // Freeze watch projects this same score forward, with the same road temperature
         void getQFPMPrediction({ ...weatherData, road_temperature: data.factors?.road_temp_f });
         riskExpiryTimer = setTimeout(() => {
@@ -727,23 +745,20 @@ async function getQuantumPrediction(weatherData) {
 
 // Update UI functions
 function updateConnectionStatus(connected) {
-    const statusEl = document.getElementById('connection-status');
-    const statusDot = statusEl.querySelector('.status-dot');
-    const statusText = statusEl.querySelector('.status-text');
-    
-    if (connected) {
-        statusEl.classList.add('connected');
-        statusEl.classList.remove('error');
-        statusText.textContent = 'Live';
-    } else {
-        statusEl.classList.remove('connected');
-        statusEl.classList.add('error');
-        statusText.textContent = 'Offline';
-    }
+    ['connection-status', 'alerts-connection'].forEach(id => {
+        const statusEl = document.getElementById(id);
+        if (!statusEl) return;
+        statusEl.classList.toggle('connected', connected);
+        statusEl.classList.toggle('error', !connected);
+        statusEl.querySelector('.status-text').textContent = connected ? 'Live' : 'Offline';
+    });
 }
 
 function updateLocationText(text) {
     document.getElementById('location-text').textContent = text;
+    const place = document.getElementById('forecast-place');
+    if (place && !/Getting location/.test(text)) place.textContent = `Ice risk and temperature for ${text}`;
+    if (!/Getting location/.test(text)) DriverAlerts.update('locationName', text.replace(/ \((default|Demo)\)$/, ''));
 }
 
 function updateWeatherDisplay(data) {
@@ -753,23 +768,23 @@ function updateWeatherDisplay(data) {
         return;
     }
     
-    // Update temperature - round to 1 decimal place
+    rememberRender(updateWeatherDisplay, arguments);
+
+    // Temperature and wind in the units chosen in Settings
     const temp = data.temperature ?? data.temp;
-    const tempText = Number.isFinite(temp) ? Math.round(temp * 10) / 10 : '--';
-    document.getElementById('temp-text').textContent = `${tempText}°F`;
+    document.getElementById('temp-text').textContent = fmtTemp(temp, 1);
     
     // Update humidity - round to whole number
     const humidity = data.humidity;
     const humidityText = Number.isFinite(humidity) ? Math.round(humidity) : '--';
     document.getElementById('humidity-text').textContent = `${humidityText}%`;
     
-    // Update wind - round to 1 decimal place
     const wind = data.wind_speed ?? data.wind;
-    const windText = Number.isFinite(wind) ? Math.round(wind * 10) / 10 : '--';
-    document.getElementById('wind-text').textContent = `${windText} mph`;
+    document.getElementById('wind-text').textContent = fmtSpeed(wind, 1);
 }
 
 function updatePredictionDisplay(data) {
+    rememberRender(updatePredictionDisplay, arguments);
     const riskLevel = data.risk_level || data.prediction || 'Unknown';
     const confidence = data.confidence || 0;
     
@@ -802,9 +817,9 @@ function updatePredictionDisplay(data) {
     const pavementSource = document.getElementById('risk-pavement-source');
     if (pavementSource) {
         const road = data.factors?.road_temp_f;
-        const temp = Number.isFinite(road) ? ` (${Math.round(road)}°F)` : '';
+        const temp = Number.isFinite(road) ? ` (${fmtTemp(road)})` : '';
         pavementSource.textContent = data.pavement_source === 'rwis_sensor'
-            ? `Nearby pavement sensor${temp} · ${data.pavement_distance_miles.toFixed(1)} mi away`
+            ? `Nearby pavement sensor${temp} · ${fmtDist(data.pavement_distance_miles)} away`
             : `Pavement estimated from weather${temp}`;
     }
 
@@ -838,7 +853,7 @@ function updatePredictionDisplay(data) {
     
     // Update prediction result
     const predictionResult = document.getElementById('prediction-result');
-    let resultText = data.message || `Risk: ${prettyLevel} (${Math.round(confidence)}% confidence)`;
+    let resultText = convertUnitsInText(data.message) || `Risk: ${prettyLevel} (${Math.round(confidence)}% confidence)`;
     
     // Add data freshness info if available
     if (data.data_freshness) {
@@ -961,36 +976,8 @@ function updateMLStatus(data) {
     }
 }
 
-function updateRadarLayers(data) {
-    // Update radar layers on map
-    if (data.radar_url && document.getElementById('radar-layer').checked) {
-        if (radarLayer) map.removeLayer(radarLayer);
-        radarLayer = L.tileLayer(data.radar_url).addTo(map);
-    }
-}
-
-function addActivityItem(text) {
-    const feed = document.getElementById('activity-feed');
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString('en-US', { 
-        hour: '2-digit', 
-        minute: '2-digit' 
-    });
-    
-    const item = document.createElement('div');
-    item.className = 'activity-item';
-    item.innerHTML = `
-        <span class="activity-time">${timeStr}</span>
-        <span class="activity-text">${text}</span>
-    `;
-    
-    // Add to top
-    feed.insertBefore(item, feed.firstChild);
-    
-    // Keep only last 10 items
-    while (feed.children.length > 10) {
-        feed.removeChild(feed.lastChild);
-    }
+function updateRadarLayers() {
+    // The server sends no radar events; the Map tab loads radar tiles itself
 }
 
 function showAlert(message, severity = 'info') {
@@ -1242,6 +1229,7 @@ function clearQFPMError() {
 // Update BIFI display
 function updateBIFIDisplay(bifiData) {
     if (!bifiData) return;
+    rememberRender(updateBIFIDisplay, arguments);
     
     const score = bifiData.bifi_score;
     const level = bifiData.risk_level;
@@ -1258,7 +1246,7 @@ function updateBIFIDisplay(bifiData) {
     bifiCard.className = 'card bifi-card bifi-' + level.toLowerCase();
     
     // Update interpretation
-    document.getElementById('bifi-interpretation').textContent = interpretation;
+    document.getElementById('bifi-interpretation').textContent = convertUnitsInText(interpretation);
     
     // Update component bars
     updateComponentBar('temp', components.temperature);
@@ -1295,6 +1283,7 @@ function updateQFPMDisplay(qfpmData) {
         return;
     }
     
+    rememberRender(updateQFPMDisplay, arguments);
     const summary = qfpmData.summary;
     const probs = summary.freeze_probability;
     
@@ -1309,7 +1298,7 @@ function updateQFPMDisplay(qfpmData) {
     updateForecastItem('90', probs['90_min']);
     
     // Update alert message
-    document.getElementById('qfpm-alert').textContent = summary.alert_message || '❄️ Short-term freeze watch updated';
+    document.getElementById('qfpm-alert').textContent = convertUnitsInText(summary.alert_message) || '❄️ Short-term freeze watch updated';
     document.getElementById('qfpm-alert').style.borderColor = summary.color || '#667eea';
     
     // Highlight peak risk time
@@ -1358,7 +1347,7 @@ function updateMeshDisplay(meshData) {
 
     // Neutral colors for demo numbers
     const confidenceEl = document.getElementById('mesh-confidence');
-    confidenceEl.style.color = 'rgba(255, 255, 255, 0.85)';
+    confidenceEl.style.color = 'var(--text-primary)';
     
     console.log(`🌐 Mesh: ${meshData.nearby_sensors} sensors, ${meshData.confidence} confidence`);
 }
@@ -1395,7 +1384,22 @@ async function getTrafficHazards(weatherData) {
         if (weatherData?.temperature != null) params.set('temperature', weatherData.temperature);
         const response = await fetch(`${API_BASE}/api/traffic/current?${params}`);
         const data = await response.json();
+        DriverAlerts.update('traffic', data.available ? data : null);
+        renderTrafficHazards(data);
+    } catch (error) {
+        console.error('❌ Traffic hazards error:', error);
+        summaryEl.textContent = '⚠️ Traffic data unavailable right now';
+    }
+}
 
+function renderTrafficHazards(data) {
+    rememberRender(renderTrafficHazards, arguments);
+    const card = document.getElementById('traffic-card');
+    const summaryEl = document.getElementById('traffic-summary');
+    const listEl = document.getElementById('traffic-list');
+    const signalEl = document.getElementById('traffic-signal');
+    if (!card) return;
+    {
         if (!data.available) {
             card.style.display = 'none';   // no key configured: hide the card instead of showing an error
             return;
@@ -1404,7 +1408,7 @@ async function getTrafficHazards(weatherData) {
 
         if (data.ice_signal) {
             signalEl.className = `traffic-signal ${data.ice_signal.level}`;
-            signalEl.textContent = data.ice_signal.message;
+            signalEl.textContent = convertUnitsInText(data.ice_signal.message);
             signalEl.style.display = '';
         } else {
             signalEl.style.display = 'none';
@@ -1416,13 +1420,13 @@ async function getTrafficHazards(weatherData) {
         if (data.error && !sm.total) {
             summary = `⚠️ ${data.error}`;
         } else if (!sm.total) {
-            summary = `✅ No crashes or hazards reported within ${data.radius_mi} miles`;
+            summary = `✅ No crashes or hazards reported within ${fmtDist(data.radius_mi, 0)}`;
         } else {
             const parts = [];
             if (sm.ice_reports) parts.push(`${sm.ice_reports} ice report${sm.ice_reports > 1 ? 's' : ''}`);
             if (sm.crashes) parts.push(`${sm.crashes} crash${sm.crashes > 1 ? 'es' : ''}`);
             if (sm.closures) parts.push(`${sm.closures} closure${sm.closures > 1 ? 's' : ''}`);
-            summary = `${parts.length ? parts.join(', ') : `${sm.total} incident${sm.total > 1 ? 's' : ''}`} within ${data.radius_mi} miles`;
+            summary = `${parts.length ? parts.join(', ') : `${sm.total} incident${sm.total > 1 ? 's' : ''}`} within ${fmtDist(data.radius_mi, 0)}`;
         }
         if (flow.slowdown_percent != null && flow.slowdown_percent >= 25) {
             summary += ` · Nearest road ${flow.slowdown_percent}% slower than normal`;
@@ -1433,7 +1437,7 @@ async function getTrafficHazards(weatherData) {
         listEl.innerHTML = shown.map(i => {
             const where = i.from ? (i.to && i.to !== i.from ? `${i.from} → ${i.to}` : i.from) : (i.roads || []).join(', ');
             const meta = [
-                `${i.distance_mi} mi`,
+                fmtDist(i.distance_mi),
                 where ? escapeHtml(where) : null,
                 i.delay_min ? `+${i.delay_min} min delay` : null
             ].filter(Boolean).join(' · ');
@@ -1448,7 +1452,7 @@ async function getTrafficHazards(weatherData) {
 
         // Map markers
         if (typeof map !== 'undefined' && map && typeof L !== 'undefined') {
-            if (!hazardLayer) hazardLayer = L.layerGroup().addTo(map);
+            if (!hazardLayer) hazardLayer = showWithHazards(L.layerGroup());
             hazardLayer.clearLayers();
             (data.incidents || []).filter(i => i.is_crash || i.is_hazard || i.category_code === 8).forEach(i => {
                 L.marker([i.lat, i.lon], {
@@ -1456,9 +1460,6 @@ async function getTrafficHazards(weatherData) {
                 }).bindPopup(`<b>${escapeHtml(i.description)}</b><br>${escapeHtml(i.from || '')}`).addTo(hazardLayer);
             });
         }
-    } catch (error) {
-        console.error('❌ Traffic hazards error:', error);
-        summaryEl.textContent = '⚠️ Traffic data unavailable right now';
     }
 }
 
@@ -1484,9 +1485,15 @@ async function getOvernightPrediction(weatherData, requestId = currentRiskReques
             })
         });
         if (!data.success || !data.overnight_prediction) throw new Error('No overnight estimate');
-        if (requestId === currentRiskRequest) updateOvernightDisplay(data.overnight_prediction);
+        if (requestId === currentRiskRequest) {
+            updateOvernightDisplay(data.overnight_prediction);
+            DriverAlerts.update('overnight', data.overnight_prediction);
+        }
     } catch {
-        if (requestId === currentRiskRequest) updateOvernightDisplay({ unavailable: true });
+        if (requestId === currentRiskRequest) {
+            updateOvernightDisplay({ unavailable: true });
+            DriverAlerts.update('overnight', null);
+        }
     }
 }
 
@@ -1543,16 +1550,12 @@ async function getModeledRoadTemperature(requestId = currentRiskRequest) {
         if (requestId === currentRiskRequest) updateRoadTempDisplay(payload);
     };
     try {
-        // Use the weather data we already have; fall back to the numbers on screen
+        // Use the weather numbers we already have (the screen may show °C or km/h)
         const w = lastWeatherForRoadTemp || {};
-        const tempElement = document.getElementById('temp-text');
-        const windElement = document.getElementById('wind-text');
-        const airTempText = w.temperature != null ? String(w.temperature)
-            : (tempElement ? tempElement.textContent.replace('°F', '').trim() : null);
-        const windText = w.wind_speed != null ? String(w.wind_speed)
-            : (windElement ? windElement.textContent.replace('mph', '').trim() : null);
+        const airTempText = Number.isFinite(w.temperature) ? String(w.temperature) : null;
+        const windText = Number.isFinite(w.wind_speed) ? String(w.wind_speed) : null;
         
-        if (!airTempText || airTempText === '--' || isNaN(parseFloat(airTempText))) {
+        if (!airTempText) {
             console.warn('⚠️ No weather data available for heat balance model');
             const errorPayload = {
                 road_temp_f: null,
@@ -1698,6 +1701,7 @@ async function getPrecipitationType() {
                 }))
             };
             updatePrecipTypeDisplay(normalized);
+            DriverAlerts.update('precip', normalized);
         } else {
             console.warn('⚠️ Precipitation type payload missing expected key:', Object.keys(typeData));
         }
@@ -1738,6 +1742,7 @@ async function getBridgeFreezeRisk(weatherData) {
         const data = await response.json().catch(() => null);
         if (response.ok && data?.success) {
             updateBridgeDisplay(data);
+            DriverAlerts.update('bridges', data);
         } else {
             showBridgeUnavailable(data?.error ? `Bridge check failed: ${data.error}` : `Bridge check failed (HTTP ${response.status})`);
         }
@@ -1769,6 +1774,7 @@ function showBridgeUnavailable(message) {
 // Update Overnight Freeze Display
 function updateOvernightDisplay(overnightData) {
     if (!overnightData) return;
+    rememberRender(updateOvernightDisplay, arguments);
     
     const freezeTimeEl = document.getElementById('freeze-time');
     const countdownEl = document.getElementById('freeze-countdown');
@@ -1786,8 +1792,8 @@ function updateOvernightDisplay(overnightData) {
     if (overnightData.unavailable) {
         freezeTimeEl.textContent = 'Unavailable';
         countdownEl.textContent = '';
-        minTempEl.textContent = '--°F';
-        coolingRateEl.textContent = '--°F/hr';
+        minTempEl.textContent = fmtTemp(NaN);
+        coolingRateEl.textContent = `${fmtTempDelta(NaN)}/hr`;
         riskLevelEl.textContent = 'Unavailable';
         riskBadgeEl.style.background = '#6b7280';
         messageEl.textContent = 'No current overnight estimate. This is not an all-clear.';
@@ -1796,19 +1802,13 @@ function updateOvernightDisplay(overnightData) {
     if (overnightData.already_below_freezing) {
         // It's already freezing: no future freeze time to show
         freezeTimeEl.textContent = 'Air near or below freezing';
-        countdownEl.textContent = `Air: ${Math.round(overnightData.current_temp_f)}°F`;
+        countdownEl.textContent = `Air: ${fmtTemp(overnightData.current_temp_f)}`;
         const level = (overnightData.risk_level || 'MODERATE').toUpperCase();
         riskLevelEl.textContent = level;
         setRiskColor(level);
         messageEl.textContent = 'Air is at or below freezing. This does not confirm ice or dry pavement.';
     } else if (overnightData.will_freeze_tonight && overnightData.freeze_time) {
-        const freezeTime = new Date(overnightData.freeze_time);
-        const hours = freezeTime.getHours();
-        const minutes = freezeTime.getMinutes();
-        const ampm = hours >= 12 ? 'PM' : 'AM';
-        const displayHours = hours % 12 || 12;
-        
-        freezeTimeEl.textContent = `${displayHours}:${minutes.toString().padStart(2, '0')} ${ampm}`;
+        freezeTimeEl.textContent = fmtTime(overnightData.freeze_time);
         countdownEl.textContent = overnightData.hours_until_freeze != null
             ? `in about ${overnightData.hours_until_freeze.toFixed(1)} hours` : 'tonight';
         
@@ -1837,8 +1837,8 @@ function updateOvernightDisplay(overnightData) {
         messageEl.textContent = 'No freeze indicated by this model. This is not an all-clear for every road.';
     }
     
-    if (overnightData.minimum_temp_f != null) minTempEl.textContent = `${overnightData.minimum_temp_f.toFixed(0)}°F`;
-    if (overnightData.cooling_rate_per_hour != null) coolingRateEl.textContent = `${overnightData.cooling_rate_per_hour.toFixed(1)}°F/hr`;
+    if (overnightData.minimum_temp_f != null) minTempEl.textContent = fmtTemp(overnightData.minimum_temp_f);
+    if (overnightData.cooling_rate_per_hour != null) coolingRateEl.textContent = `${fmtTempDelta(overnightData.cooling_rate_per_hour, 1)}/hr`;
     
     console.log('🌙 Overnight prediction updated:', overnightData.freeze_time);
 }
@@ -1881,6 +1881,7 @@ function updateRoadTempDisplay(roadTempData) {
         console.warn('⚠️ Road temp display called with null data');
         return;
     }
+    rememberRender(updateRoadTempDisplay, arguments);
     
     const tempValueEl = document.getElementById('road-temp-value');
     const distanceEl = document.getElementById('sensor-distance');
@@ -1894,7 +1895,7 @@ function updateRoadTempDisplay(roadTempData) {
     diffEl.textContent = '--';
     diffEl.style.color = '';
     if (roadTempData.road_temp_f !== null && roadTempData.road_temp_f !== undefined) {
-        tempValueEl.textContent = `${roadTempData.road_temp_f.toFixed(0)}°F`;
+        tempValueEl.textContent = fmtTemp(roadTempData.road_temp_f);
         
         if (roadTempData.road_temp_f <= 32) {
             tempValueEl.style.color = '#dc2626';
@@ -1907,7 +1908,7 @@ function updateRoadTempDisplay(roadTempData) {
         if (sourceEl) sourceEl.textContent = roadTempData.is_estimate ? 'estimated from weather'
             : (roadTempData.provider === 'iem_michigan_rwis' ? 'from Michigan DOT sensor' : 'from DOT sensor');
         distanceEl.textContent = roadTempData.is_estimate ? 'No fresh reading'
-            : (roadTempData.distance_miles != null ? `${roadTempData.distance_miles.toFixed(1)} mi away` : '--');
+            : (roadTempData.distance_miles != null ? `${fmtDist(roadTempData.distance_miles)} away` : '--');
         
         const confidence = (roadTempData.confidence || 'low').toUpperCase();
         confidenceEl.textContent = confidence;
@@ -1923,9 +1924,9 @@ function updateRoadTempDisplay(roadTempData) {
         }
         
         if (roadTempData.air_temp_f !== null && roadTempData.air_temp_f !== undefined) {
-            airTempEl.textContent = `${roadTempData.air_temp_f.toFixed(0)}°F`;
+            airTempEl.textContent = fmtTemp(roadTempData.air_temp_f);
             const diff = roadTempData.air_temp_f - roadTempData.road_temp_f;
-            diffEl.textContent = `${diff >= 0 ? '+' : ''}${diff.toFixed(0)}°F`;
+            diffEl.textContent = fmtTempDelta(diff, 0, true);
             
             if (Math.abs(diff) >= 5) {
                 diffEl.style.color = '#f59e0b';
@@ -1934,12 +1935,13 @@ function updateRoadTempDisplay(roadTempData) {
         
         // Determine if this is a modeled or real temperature
         if (roadTempData.is_estimate) {
-            messageEl.textContent = roadTempData.message;
+            messageEl.textContent = convertUnitsInText(roadTempData.message);
             messageEl.style.color = '#c4b5fd';  // Purple for estimated
         } else {
             const observedAt = new Date(roadTempData.observation_time);
             const localTime = Number.isFinite(observedAt.getTime())
                 ? new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit',
+                    hour12: AppSettings.get().timeFormat === '12',
                     timeZoneName: 'short', ...(roadTempData.provider === 'iem_michigan_rwis'
                         ? { timeZone: 'America/Detroit' } : {}) }).format(observedAt) : null;
             messageEl.textContent = [roadTempData.station_name || 'Nearby DOT sensor',
@@ -1949,7 +1951,7 @@ function updateRoadTempDisplay(roadTempData) {
     } else {
         // No sensor data available, but heat balance model should have been called
         // This handles the case where even the heat balance model returned no data
-        tempValueEl.textContent = '--°F';
+        tempValueEl.textContent = fmtTemp(NaN);
         if (sourceEl) sourceEl.textContent = 'unavailable';
         distanceEl.textContent = 'No data';
         confidenceEl.textContent = 'N/A';
@@ -1966,6 +1968,7 @@ function updatePrecipTypeDisplay(precipTypeData) {
         console.warn('⚠️ Precipitation display called with null data');
         return;
     }
+    rememberRender(updatePrecipTypeDisplay, arguments);
     
     const iconEl = document.getElementById('precip-icon');
     const typeEl = document.getElementById('precip-type');
@@ -2002,12 +2005,12 @@ function updatePrecipTypeDisplay(precipTypeData) {
     } else if (riskLevel === 'HIGH') {
         riskBadgeEl.style.background = '#f59e0b';
         typeEl.style.color = '#f59e0b';
-        warningEl.textContent = precipTypeData.warning_message || '⚠️ High black ice risk';
+        warningEl.textContent = convertUnitsInText(precipTypeData.warning_message) || '⚠️ High black ice risk';
         warningEl.style.color = '#f59e0b';
     } else if (riskLevel === 'MODERATE') {
         riskBadgeEl.style.background = '#eab308';
         typeEl.style.color = '#eab308';
-        warningEl.textContent = precipTypeData.warning_message || 'ℹ️ Moderate black ice risk';
+        warningEl.textContent = convertUnitsInText(precipTypeData.warning_message) || 'ℹ️ Moderate black ice risk';
         warningEl.style.color = '#eab308';
     } else {
         riskBadgeEl.style.background = '#10b981';
@@ -2019,9 +2022,7 @@ function updatePrecipTypeDisplay(precipTypeData) {
     // Update hourly forecast (show next 3 hours)
     if (Array.isArray(precipTypeData.forecast_next_hour) && precipTypeData.forecast_next_hour.length > 0) {
         const hourlyHTML = precipTypeData.forecast_next_hour.slice(0, 3).map(hour => {
-            const time = hour.time ? new Date(hour.time).getHours() : '--';
-            const ampm = time >= 12 ? 'PM' : 'AM';
-            const displayTime = (time % 12 || 12) + ampm;
+            const displayTime = hour.time ? fmtHour(hour.time) : '--';
             
             return `
                 <div class="hour-item">
@@ -2044,13 +2045,10 @@ const BRIDGE_RISK_COLORS = { critical: '#dc2626', high: '#f97316', moderate: '#e
 const BRIDGE_RISK_LABELS = { critical: 'Ice likely', high: 'High risk', moderate: 'Watch', low: 'Low risk' };
 let bridgeLayer = null;
 
-function escapeHtml(s) {
-    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-
 // data = response from /api/bridge/nearby
 function updateBridgeDisplay(data) {
     if (!data) return;
+    rememberRender(updateBridgeDisplay, arguments);
     const general = data.general;
     const bridges = data.bridges || [];
 
@@ -2063,18 +2061,18 @@ function updateBridgeDisplay(data) {
 
     // Headline: air temperature at which a typical bridge deck reaches 32°F tonight
     if (general && freezeTempEl) {
-        freezeTempEl.textContent = `${general.bridge_freeze_temp_f.toFixed(0)}°F`;
+        freezeTempEl.textContent = fmtTemp(general.bridge_freeze_temp_f);
         freezeTempEl.style.color = BRIDGE_RISK_COLORS[general.freeze_risk];
-        if (dangerZoneEl) dangerZoneEl.textContent = `${general.temp_difference.toFixed(0)}°F warmer`;
-        if (deckTempEl) deckTempEl.textContent = `${Math.floor(general.estimated_deck_temp_f)}°F`;
+        if (dangerZoneEl) dangerZoneEl.textContent = `${fmtTempDelta(general.temp_difference)} warmer`;
+        if (deckTempEl) deckTempEl.textContent = fmtTemp(Math.floor(general.estimated_deck_temp_f));
     }
 
     // Why: plain-language factors
     if (general && factorsEl) {
         const f = [];
         const sky = general.factors.sky_cooling_f;
-        if (sky >= 3) f.push(`Clear, calm sky: deck about ${sky.toFixed(0)}°F colder than the air`);
-        else if (sky >= 1) f.push(`Some sky cooling: deck about ${sky.toFixed(0)}°F colder than the air`);
+        if (sky >= 3) f.push(`Clear, calm sky: deck about ${fmtTempDelta(sky)} colder than the air`);
+        else if (sky >= 1) f.push(`Some sky cooling: deck about ${fmtTempDelta(sky)} colder than the air`);
         else f.push('Clouds or wind keep the deck close to air temperature');
         f.push(general.moisture_present
             ? (general.wet_deck ? 'Moisture: wet deck or near-saturated air' : 'Moisture: frost can form (deck at dew point)')
@@ -2085,7 +2083,7 @@ function updateBridgeDisplay(data) {
     // Overall warning = worst real bridge nearby (falls back to typical bridge)
     const worst = bridges[0]?.freeze || general;
     if (worst && warningEl) {
-        let msg = worst.warning_message;
+        let msg = convertUnitsInText(worst.warning_message);
         const n = data.summary?.risk_counts || {};
         const atRisk = (n.critical || 0) + (n.high || 0);
         if (bridges.length && atRisk) msg = `${atRisk} of ${bridges.length} bridges near you at high risk. ${msg}`;
@@ -2099,16 +2097,16 @@ function updateBridgeDisplay(data) {
         if (!bridges.length) {
             listEl.innerHTML = `<div class="bridge-empty">${data.lookup_error
                 ? 'Bridge lookup unavailable right now. Showing general bridge risk.'
-                : 'No drivable bridges found within 5 miles.'}</div>`;
+                : 'No drivable bridges found within ' + fmtDist(5, 0) + '.'}</div>`;
         } else {
             listEl.innerHTML = bridges.map(b => {
                 const r = b.freeze.freeze_risk;
                 const meta = [
                     b.road && b.road !== b.name ? escapeHtml(b.road) : null,
-                    `${b.distance_mi.toFixed(1)} mi`,
-                    `${b.length_ft.toLocaleString()} ft`,
+                    fmtDist(b.distance_mi),
+                    fmtFeet(b.length_ft),
                     b.material_known ? escapeHtml(b.material) : null,
-                    `deck ~${Math.floor(b.freeze.estimated_deck_temp_f)}°F`
+                    `deck ~${fmtTemp(Math.floor(b.freeze.estimated_deck_temp_f))}`
                 ].filter(Boolean).join(' · ');
                 return `<div class="bridge-row">
                     <span class="bridge-dot" style="background:${BRIDGE_RISK_COLORS[r]}"></span>
@@ -2124,12 +2122,12 @@ function updateBridgeDisplay(data) {
 
     // Map markers, colored by risk
     if (typeof map !== 'undefined' && map && typeof L !== 'undefined') {
-        if (!bridgeLayer) bridgeLayer = L.layerGroup().addTo(map);
+        if (!bridgeLayer) bridgeLayer = showWithHazards(L.layerGroup());
         bridgeLayer.clearLayers();
         bridges.forEach(b => {
             const c = BRIDGE_RISK_COLORS[b.freeze.freeze_risk];
             L.circleMarker([b.lat, b.lon], { radius: 7, color: '#fff', weight: 2, fillColor: c, fillOpacity: 0.95 })
-                .bindPopup(`<b>🌉 ${escapeHtml(b.name)}</b><br>${BRIDGE_RISK_LABELS[b.freeze.freeze_risk]} · deck ~${Math.floor(b.freeze.estimated_deck_temp_f)}°F<br>${escapeHtml(b.freeze.warning_message)}`)
+                .bindPopup(`<b>🌉 ${escapeHtml(b.name)}</b><br>${BRIDGE_RISK_LABELS[b.freeze.freeze_risk]} · deck ~${fmtTemp(Math.floor(b.freeze.estimated_deck_temp_f))}<br>${escapeHtml(convertUnitsInText(b.freeze.warning_message))}`)
                 .addTo(bridgeLayer);
         });
     }
@@ -2228,6 +2226,8 @@ async function fetchSensorData() {
 
 // Display sensor markers on map
 function displaySensorsOnMap(sensors) {
+    rememberRender(displaySensorsOnMap, arguments);
+    if (!showingSensors) return;
     // Clear existing markers
     sensorMarkers.forEach(marker => map.removeLayer(marker));
     sensorMarkers = [];
@@ -2250,11 +2250,11 @@ function displaySensorsOnMap(sensors) {
                 <div class="popup-data">
                     <div class="data-item">
                         <span class="data-label">Air Temp</span>
-                        <span class="data-value">${sensor.readings.temperature?.toFixed(1)}°F</span>
+                        <span class="data-value">${fmtTemp(sensor.readings.temperature, 1)}</span>
                     </div>
                     <div class="data-item">
                         <span class="data-label">Surface</span>
-                        <span class="data-value">${sensor.readings.surface_temp?.toFixed(1)}°F</span>
+                        <span class="data-value">${fmtTemp(sensor.readings.surface_temp, 1)}</span>
                     </div>
                     <div class="data-item">
                         <span class="data-label">Friction</span>
@@ -2266,7 +2266,7 @@ function displaySensorsOnMap(sensors) {
                     </div>
                 </div>
                 <div style="margin-top: 8px; font-size: 11px; color: #666;">
-                    ${sensor.distance_miles.toFixed(1)} mi away
+                    ${fmtDist(sensor.distance_miles)} away
                 </div>
             </div>
         `;
@@ -2284,6 +2284,7 @@ function toggleSensorsOnMap() {
     showingSensors = !showingSensors;
     
     if (showingSensors) {
+        switchView('map');
         if (window.sensorData) {
             displaySensorsOnMap(window.sensorData);
         } else {
@@ -2294,443 +2295,6 @@ function toggleSensorsOnMap() {
         sensorMarkers.forEach(marker => map.removeLayer(marker));
         sensorMarkers = [];
         document.getElementById('toggle-sensors-btn').querySelector('.btn-text').textContent = 'Show Sensors on Map';
-    }
-}
-
-// ============================================================================
-// NEW DATA VISUALIZATIONS
-// ============================================================================
-
-// 24-Hour Risk Forecast Chart
-let riskForecastChart = null;
-let historicalData = [];
-
-async function fetch24HourRiskForecast() {
-    console.log('📊 Fetching 24-hour forecast...');
-    
-    if (!currentLocation.lat || !currentLocation.lng) {
-        console.warn('⚠️ No location available for forecast');
-        showAlert('⚠️ Please enable location to view forecast', 'warning');
-        return;
-    }
-    
-    showAlert('📊 Loading 24-hour forecast...', 'info');
-    
-    try {
-        const url = `${API_BASE}/api/forecast/24hour?lat=${currentLocation.lat}&lon=${currentLocation.lng}`;
-        console.log('🔗 Fetching:', url);
-        
-        const response = await fetch(url);
-        
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-        }
-        
-        const data = await response.json();
-        console.log('📊 Forecast response:', data);
-        
-        if (data.success && data.hourly_forecast && data.hourly_forecast.length > 0) {
-            display24HourChart(data.hourly_forecast);
-            cacheData('forecast_24h', data, 30 * 60 * 1000); // Cache for 30 minutes
-            showAlert('✅ 24-hour forecast loaded!', 'success');
-        } else {
-            throw new Error(data.error || 'No forecast data available');
-        }
-    } catch (error) {
-        console.error('❌ 24-hour forecast error:', error);
-        showAlert('⚠️ 24-hour forecast unavailable right now. Will try again on the next refresh.', 'warning');
-    }
-}
-
-function display24HourChart(hourlyData, container) {
-    // Create or update the chart card
-    let chartCard = document.getElementById('forecast-chart-card');
-    
-    if (!chartCard) {
-        const targetContainer = container || document.querySelector('.main-content');
-        chartCard = document.createElement('div');
-        chartCard.id = 'forecast-chart-card';
-        chartCard.className = 'card forecast-chart-card';
-        chartCard.innerHTML = `
-            <h2 class="card-title">📊 24-Hour Risk Forecast</h2>
-            <canvas id="risk-forecast-canvas"></canvas>
-            <div class="chart-legend">
-                <div class="legend-item"><span class="legend-dot high"></span> High Risk (>60%)</div>
-                <div class="legend-item"><span class="legend-dot medium"></span> Medium Risk (30-60%)</div>
-                <div class="legend-item"><span class="legend-dot low"></span> Low Risk (<30%)</div>
-            </div>
-        `;
-        
-        if (container) {
-            container.appendChild(chartCard);
-        } else {
-            targetContainer.insertBefore(chartCard, targetContainer.firstChild);
-        }
-    }
-    
-    // Simple canvas drawing (lightweight alternative to Chart.js)
-    const canvas = document.getElementById('risk-forecast-canvas');
-    const ctx = canvas.getContext('2d');
-    
-    // Set canvas size
-    canvas.width = canvas.offsetWidth || 300;
-    canvas.height = 200;
-    
-    const width = canvas.width;
-    const height = canvas.height;
-    const padding = 40;
-    
-    // Clear canvas
-    ctx.clearRect(0, 0, width, height);
-    
-    // Draw grid
-    ctx.strokeStyle = 'rgba(255,255,255,0.1)';
-    ctx.lineWidth = 1;
-    
-    for (let i = 0; i <= 4; i++) {
-        const y = padding + (height - 2 * padding) * i / 4;
-        ctx.beginPath();
-        ctx.moveTo(padding, y);
-        ctx.lineTo(width - padding, y);
-        ctx.stroke();
-        
-        // Y-axis labels
-        ctx.fillStyle = 'rgba(255,255,255,0.6)';
-        ctx.font = '10px Inter';
-        ctx.fillText(`${100 - i * 25}%`, 5, y + 3);
-    }
-    
-    // Draw risk line
-    ctx.strokeStyle = '#667eea';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    
-    const dataPoints = hourlyData.slice(0, 24);
-    const xStep = (width - 2 * padding) / (dataPoints.length - 1);
-    
-    dataPoints.forEach((point, index) => {
-        const x = padding + index * xStep;
-        const riskValue = point.black_ice_probability || point.risk || 0;
-        const y = height - padding - (riskValue / 100) * (height - 2 * padding);
-        
-        if (index === 0) {
-            ctx.moveTo(x, y);
-        } else {
-            ctx.lineTo(x, y);
-        }
-        
-        // Draw point
-        ctx.fillStyle = getRiskColor(riskValue);
-        ctx.fillRect(x - 3, y - 3, 6, 6);
-    });
-    
-    ctx.stroke();
-    
-    // X-axis time labels (every 4 hours)
-    ctx.fillStyle = 'rgba(255,255,255,0.6)';
-    ctx.font = '10px Inter';
-    
-    for (let i = 0; i < dataPoints.length; i += 4) {
-        const x = padding + i * xStep;
-        try {
-            const time = new Date(dataPoints[i].time);
-            const timeStr = isNaN(time.getTime()) ? `${i}h` : `${time.getHours()}:00`;
-            ctx.fillText(timeStr, x - 15, height - 10);
-        } catch (e) {
-            console.warn('⚠️ Invalid time format:', dataPoints[i].time);
-            ctx.fillText(`${i}h`, x - 15, height - 10);
-        }
-    }
-    
-    console.log('📊 24-hour forecast chart rendered');
-}
-
-function getRiskColor(risk) {
-    if (risk > 60) return '#EF4444';
-    if (risk > 30) return '#F59E0B';
-    return '#10B981';
-}
-
-// Heatmap Layers (Temperature, Precipitation, Wind)
-async function toggleHeatmapLayer(type) {
-    console.log(`🗺️ Toggling ${type} heatmap`);
-    
-    const existingLayer = window[`${type}HeatmapLayer`];
-    
-    if (existingLayer) {
-        map.removeLayer(existingLayer);
-        window[`${type}HeatmapLayer`] = null;
-        showAlert(`${type} heatmap hidden`, 'info');
-        return;
-    }
-    
-    if (!currentLocation.lat || !currentLocation.lng) {
-        showAlert('⚠️ Please enable location to view heatmaps', 'warning');
-        return;
-    }
-    
-    showAlert(`Loading ${type} heatmap...`, 'info');
-    
-    try {
-        const url = `${API_BASE}/api/heatmap/${type}?lat=${currentLocation.lat}&lon=${currentLocation.lng}&radius=50000`;
-        console.log('🔗 Fetching heatmap:', url);
-        
-        const response = await fetch(url);
-        
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-        }
-        
-        const data = await response.json();
-        console.log(`🗺️ ${type} heatmap response:`, data);
-        
-        if (data.success && data.heatmap_data && data.heatmap_data.length > 0) {
-            displayHeatmap(type, data.heatmap_data);
-            showAlert(`ℹ️ ${type} heatmap is a demo layer with sample values, not live data`, 'info');
-        } else {
-            throw new Error(data.error || 'No heatmap data available');
-        }
-    } catch (error) {
-        console.error(`❌ ${type} heatmap error:`, error);
-        showAlert(`❌ ${type} heatmap unavailable: ${error.message}`, 'warning');
-    }
-}
-
-function displayHeatmap(type, heatmapData) {
-    // Create canvas overlay for heatmap
-    const bounds = map.getBounds();
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 512;
-    
-    const ctx = canvas.getContext('2d');
-    const imageData = ctx.createImageData(512, 512);
-    
-    // Color gradients based on type
-    const gradients = {
-        temperature: [[0, 0, 255], [0, 255, 0], [255, 255, 0], [255, 0, 0]],
-        precipitation: [[255, 255, 255], [0, 150, 255], [0, 50, 200]],
-        wind: [[200, 200, 200], [255, 200, 0], [255, 100, 0], [200, 0, 0]]
-    };
-    
-    // Fill canvas with heatmap data
-    heatmapData.forEach(point => {
-        const x = Math.floor((point.lon - bounds.getWest()) / (bounds.getEast() - bounds.getWest()) * 512);
-        const y = Math.floor((bounds.getNorth() - point.lat) / (bounds.getNorth() - bounds.getSouth()) * 512);
-        
-        if (x >= 0 && x < 512 && y >= 0 && y < 512) {
-            const intensity = point.value;
-            const color = interpolateColor(gradients[type], intensity);
-            const index = (y * 512 + x) * 4;
-            
-            imageData.data[index] = color[0];
-            imageData.data[index + 1] = color[1];
-            imageData.data[index + 2] = color[2];
-            imageData.data[index + 3] = 150; // Alpha
-        }
-    });
-    
-    ctx.putImageData(imageData, 0, 0);
-    
-    // Add as map overlay
-    const imageUrl = canvas.toDataURL();
-    const overlay = L.imageOverlay(imageUrl, bounds, { opacity: 0.5 }).addTo(map);
-    window[`${type}HeatmapLayer`] = overlay;
-    
-    console.log(`🗺️ ${type} heatmap displayed`);
-}
-
-function interpolateColor(gradient, value) {
-    const index = value * (gradient.length - 1);
-    const lower = Math.floor(index);
-    const upper = Math.ceil(index);
-    const t = index - lower;
-    
-    const c1 = gradient[lower] || gradient[0];
-    const c2 = gradient[upper] || gradient[gradient.length - 1];
-    
-    return [
-        Math.round(c1[0] + (c2[0] - c1[0]) * t),
-        Math.round(c1[1] + (c2[1] - c1[1]) * t),
-        Math.round(c1[2] + (c2[2] - c1[2]) * t)
-    ];
-}
-
-// Time-lapse Replay Visualization
-let timelapseInterval = null;
-let timelapseData = [];
-let timelapseIndex = 0;
-
-async function startTimelapse() {
-    console.log('⏱️ Starting time-lapse');
-    
-    if (timelapseInterval) {
-        stopTimelapse();
-        return;
-    }
-    
-    if (!currentLocation.lat || !currentLocation.lng) {
-        showAlert('⚠️ Please enable location to view time-lapse', 'warning');
-        return;
-    }
-    
-    showAlert('⏱️ Loading 6-hour history...', 'info');
-    
-    // Fetch last 6 hours of data
-    try {
-        const response = await fetch(
-            `${API_BASE}/api/historical/6hours?lat=${currentLocation.lat}&lon=${currentLocation.lng}`
-        );
-        const data = await response.json();
-        
-        if (data.success) {
-            timelapseData = data.hourly_data;
-            timelapseIndex = 0;
-            
-            showAlert('▶️ Time-lapse started (last 6 hours)', 'info');
-            
-            timelapseInterval = setInterval(() => {
-                if (timelapseIndex >= timelapseData.length) {
-                    stopTimelapse();
-                    return;
-                }
-                
-                const frame = timelapseData[timelapseIndex];
-                displayTimelapseFrame(frame);
-                timelapseIndex++;
-            }, 500); // 0.5 seconds per hour
-        }
-    } catch (error) {
-        console.error('❌ Timelapse error:', error);
-        showAlert('Time-lapse unavailable', 'error');
-    }
-}
-
-function stopTimelapse() {
-    if (timelapseInterval) {
-        clearInterval(timelapseInterval);
-        timelapseInterval = null;
-        showAlert('⏹️ Time-lapse stopped', 'info');
-    }
-}
-
-function displayTimelapseFrame(frame) {
-    // Update display with historical frame
-    document.getElementById('temp-text').textContent = `${frame.temperature}°F`;
-    document.getElementById('humidity-text').textContent = `${frame.humidity}%`;
-    document.getElementById('wind-text').textContent = `${frame.wind_speed} mph`;
-    
-    // Show timestamp overlay
-    let timeOverlay = document.getElementById('timelapse-overlay');
-    if (!timeOverlay) {
-        timeOverlay = document.createElement('div');
-        timeOverlay.id = 'timelapse-overlay';
-        timeOverlay.style.cssText = 'position:fixed;top:100px;right:20px;background:rgba(0,0,0,0.8);color:white;padding:10px 20px;border-radius:8px;font-weight:600;z-index:10000;';
-        document.body.appendChild(timeOverlay);
-    }
-    
-    const time = new Date(frame.timestamp);
-    timeOverlay.textContent = `⏱️ ${time.toLocaleTimeString()}`;
-}
-
-// Comparison Mode (Today vs Yesterday)
-let comparisonMode = false;
-let todayData = null;
-let yesterdayData = null;
-
-async function toggleComparisonMode() {
-    console.log('🔄 Toggling comparison mode');
-    comparisonMode = !comparisonMode;
-    
-    if (comparisonMode) {
-        if (!currentLocation.lat || !currentLocation.lng) {
-            showAlert('⚠️ Please enable location to compare data', 'warning');
-            comparisonMode = false;
-            return;
-        }
-        showAlert('📊 Loading comparison data...', 'info');
-        await fetchComparisonData();
-        displayComparison();
-        showAlert('✅ Comparison mode enabled', 'success');
-    } else {
-        hideComparison();
-        showAlert('📊 Comparison mode disabled', 'info');
-    }
-}
-
-async function fetchComparisonData() {
-    if (!currentLocation.lat || !currentLocation.lng) return;
-    
-    try {
-        // Fetch today's data
-        const todayResponse = await fetch(
-            `${API_BASE}/api/weather/current?lat=${currentLocation.lat}&lon=${currentLocation.lng}`
-        );
-        todayData = await todayResponse.json();
-        
-        // Fetch yesterday's data at same time
-        const yesterdayResponse = await fetch(
-            `${API_BASE}/api/historical/yesterday?lat=${currentLocation.lat}&lon=${currentLocation.lng}`
-        );
-        yesterdayData = await yesterdayResponse.json();
-    } catch (error) {
-        console.error('❌ Comparison data error:', error);
-    }
-}
-
-function displayComparison(container) {
-    let compareCard = document.getElementById('comparison-card');
-    
-    if (!compareCard) {
-        const targetContainer = container || document.querySelector('.main-content');
-        compareCard = document.createElement('div');
-        compareCard.id = 'comparison-card';
-        compareCard.className = 'card comparison-card';
-        
-        if (container) {
-            container.appendChild(compareCard);
-        } else {
-            targetContainer.insertBefore(compareCard, targetContainer.children[1]);
-        }
-    }
-    
-    const tempDiff = todayData.temperature - yesterdayData.temperature;
-    const riskDiff = (todayData.black_ice_risk || 0) - (yesterdayData.black_ice_risk || 0);
-    
-    compareCard.innerHTML = `
-        <h2 class="card-title">🔄 Today vs Yesterday</h2>
-        <div class="comparison-grid">
-            <div class="comparison-item">
-                <div class="compare-label">Temperature</div>
-                <div class="compare-today">${todayData.temperature}°F</div>
-                <div class="compare-diff ${tempDiff > 0 ? 'higher' : 'lower'}">
-                    ${tempDiff > 0 ? '↑' : '↓'} ${Math.abs(tempDiff).toFixed(1)}°F
-                </div>
-                <div class="compare-yesterday">${yesterdayData.temperature}°F yesterday</div>
-            </div>
-            <div class="comparison-item">
-                <div class="compare-label">Black Ice Risk</div>
-                <div class="compare-today">${todayData.black_ice_risk || 0}%</div>
-                <div class="compare-diff ${riskDiff > 0 ? 'worse' : 'better'}">
-                    ${riskDiff > 0 ? '↑' : '↓'} ${Math.abs(riskDiff).toFixed(0)}%
-                </div>
-                <div class="compare-yesterday">${yesterdayData.black_ice_risk || 0}% yesterday</div>
-            </div>
-            <div class="comparison-item">
-                <div class="compare-label">Humidity</div>
-                <div class="compare-today">${todayData.humidity}%</div>
-                <div class="compare-yesterday">${yesterdayData.humidity}% yesterday</div>
-            </div>
-        </div>
-    `;
-    
-    console.log('📊 Comparison display updated');
-}
-
-function hideComparison() {
-    const compareCard = document.getElementById('comparison-card');
-    if (compareCard) {
-        compareCard.remove();
     }
 }
 
@@ -2776,6 +2340,7 @@ async function initBatteryMonitoring() {
             
             batteryLevel = battery.level;
             isCharging = battery.charging;
+            adjustUpdateFrequency();
             
             battery.addEventListener('levelchange', () => {
                 batteryLevel = battery.level;
@@ -2794,22 +2359,15 @@ async function initBatteryMonitoring() {
     }
 }
 
+// Battery saver: when low and not charging, refresh no more often than every 5 minutes
+let batterySaverNoted = false;
 function adjustUpdateFrequency() {
-    if (batteryLevel < 0.2 && !isCharging) {
-        // Low battery - reduce updates
-        currentSettings.refreshInterval = 300; // 5 minutes
-        console.log('🔋 Low battery: Reduced update frequency to 5 min');
-        showAlert('⚡ Battery saver mode active', 'info');
-    } else if (batteryLevel < 0.5 && !isCharging) {
-        // Medium battery - moderate updates
-        currentSettings.refreshInterval = 120; // 2 minutes
-        console.log('🔋 Medium battery: Update frequency 2 min');
-    } else {
-        // Good battery or charging - normal updates
-        currentSettings.refreshInterval = 60; // 1 minute
+    const saving = batteryLevel < 0.2 && !isCharging;
+    if (saving && !batterySaverNoted && AppSettings.get().autoRefreshEnabled && AppSettings.get().refreshMinutes < 5) {
+        showAlert('⚡ Battery is low, so auto-refresh waits at least 5 minutes', 'info');
     }
-    
-    applySettings();
+    batterySaverNoted = saving;
+    startPeriodicUpdates();
 }
 
 // Lazy Loading for Map Layers
@@ -2901,7 +2459,7 @@ function startBackgroundLocationTracking() {
                 newLat, newLng
             );
             
-            if (distance > 0.1) { // 100m
+            if (locationSource === 'gps' && distance > 0.1) { // 100m
                 currentLocation.lat = newLat;
                 currentLocation.lng = newLng;
                 
@@ -2973,324 +2531,11 @@ async function precacheAssets() {
 function setupEventListeners() {
     // Refresh button
     document.getElementById('refresh-btn').addEventListener('click', () => {
-        fetchWeatherData();
-        addActivityItem('Manually refreshed');
+        refreshAll(true);
     });
     
     // Toggle sensors button
     document.getElementById('toggle-sensors-btn').addEventListener('click', toggleSensorsOnMap);
-    
-    // Visualization Controls
-    const btnForecastChart = document.getElementById('btn-forecast-chart');
-    const btnComparison = document.getElementById('btn-comparison');
-    const btnTimelapse = document.getElementById('btn-timelapse');
-    const btnTempHeatmap = document.getElementById('btn-temp-heatmap');
-    const btnPrecipHeatmap = document.getElementById('btn-precip-heatmap');
-    const btnWindHeatmap = document.getElementById('btn-wind-heatmap');
-    
-    console.log('🎨 Visualization buttons found:', {
-        chart: !!btnForecastChart,
-        comparison: !!btnComparison,
-        timelapse: !!btnTimelapse,
-        tempHeatmap: !!btnTempHeatmap,
-        precipHeatmap: !!btnPrecipHeatmap,
-        windHeatmap: !!btnWindHeatmap
-    });
-    
-    if (btnForecastChart) {
-        btnForecastChart.addEventListener('click', () => {
-            console.log('📈 Forecast chart button clicked');
-            const chart = document.getElementById('forecast-chart-card');
-            if (chart) {
-                chart.remove();
-                btnForecastChart.classList.remove('active');
-                showAlert('📊 Forecast chart hidden', 'info');
-            } else {
-                fetch24HourRiskForecast();
-                btnForecastChart.classList.add('active');
-            }
-        });
-    } else {
-        console.warn('❌ Forecast chart button not found');
-    }
-    
-    if (btnComparison) {
-        btnComparison.addEventListener('click', () => {
-            console.log('🔄 Comparison button clicked');
-            toggleComparisonMode();
-            btnComparison.classList.toggle('active');
-        });
-    } else {
-        console.warn('❌ Comparison button not found');
-    }
-    
-    if (btnTimelapse) {
-        btnTimelapse.addEventListener('click', () => {
-            console.log('⏱️ Timelapse button clicked');
-            if (timelapseInterval) {
-                stopTimelapse();
-                btnTimelapse.classList.remove('active');
-            } else {
-                startTimelapse();
-                btnTimelapse.classList.add('active');
-            }
-        });
-    } else {
-        console.warn('❌ Timelapse button not found');
-    }
-    
-    if (btnTempHeatmap) {
-        btnTempHeatmap.addEventListener('click', () => {
-            console.log('🌡️ Temperature heatmap button clicked');
-            toggleHeatmapLayer('temperature');
-            btnTempHeatmap.classList.toggle('active');
-        });
-    } else {
-        console.warn('❌ Temp heatmap button not found');
-    }
-    
-    if (btnPrecipHeatmap) {
-        btnPrecipHeatmap.addEventListener('click', () => {
-            console.log('💧 Precipitation heatmap button clicked');
-            toggleHeatmapLayer('precipitation');
-            btnPrecipHeatmap.classList.toggle('active');
-        });
-    } else {
-        console.warn('❌ Precip heatmap button not found');
-    }
-    
-    if (btnWindHeatmap) {
-        btnWindHeatmap.addEventListener('click', () => {
-            console.log('💨 Wind heatmap button clicked');
-            toggleHeatmapLayer('wind');
-            btnWindHeatmap.classList.toggle('active');
-        });
-    } else {
-        console.warn('❌ Wind heatmap button not found');
-    }
-    
-    // Settings Modal Management
-    const settingsModal = document.getElementById('settings-modal');
-    const settingsBtn = document.getElementById('settings-btn');
-    const settingsClose = document.getElementById('settings-close');
-    const saveSettingsBtn = document.getElementById('save-settings');
-    
-    // Default settings
-    const defaultSettings = {
-        soundEnabled: true,
-        vibrationEnabled: true,
-        tempUnit: 'F',
-        distanceUnit: 'mi',
-        autoRefreshEnabled: true,
-        refreshInterval: 60,
-        mapStyle: 'street',
-        showTraffic: true,
-        showBridges: true,
-        highRiskThreshold: 60,
-        mediumRiskThreshold: 30
-    };
-    
-    let currentSettings = { ...defaultSettings };
-    
-    // Open settings modal
-    settingsBtn.addEventListener('click', () => {
-        settingsModal.style.display = 'flex';
-        loadSettings();
-    });
-    
-    // Close modal
-    settingsClose.addEventListener('click', () => {
-        settingsModal.style.display = 'none';
-    });
-    
-    // Close on background click
-    settingsModal.addEventListener('click', (e) => {
-        if (e.target === settingsModal) {
-            settingsModal.style.display = 'none';
-        }
-    });
-    
-    // Load settings from localStorage
-    function loadSettings() {
-        const saved = localStorage.getItem('quantumBlackIceSettings');
-        if (saved) {
-            currentSettings = { ...defaultSettings, ...JSON.parse(saved) };
-        }
-        
-        // Apply settings to UI
-        document.getElementById('sound-enabled').checked = currentSettings.soundEnabled;
-        document.getElementById('vibration-enabled').checked = currentSettings.vibrationEnabled;
-        document.getElementById('temp-unit').value = currentSettings.tempUnit;
-        document.getElementById('distance-unit').value = currentSettings.distanceUnit;
-        document.getElementById('auto-refresh-enabled').checked = currentSettings.autoRefreshEnabled;
-        document.getElementById('refresh-interval').value = currentSettings.refreshInterval;
-        document.getElementById('map-style').value = currentSettings.mapStyle;
-        document.getElementById('show-traffic').checked = currentSettings.showTraffic;
-        document.getElementById('show-bridges').checked = currentSettings.showBridges;
-        document.getElementById('high-risk-threshold').value = currentSettings.highRiskThreshold;
-        document.getElementById('medium-risk-threshold').value = currentSettings.mediumRiskThreshold;
-        
-        // Update slider values
-        document.getElementById('high-risk-value').textContent = currentSettings.highRiskThreshold + '%';
-        document.getElementById('medium-risk-value').textContent = currentSettings.mediumRiskThreshold + '%';
-    }
-    
-    // Update slider values in real-time
-    document.getElementById('high-risk-threshold').addEventListener('input', (e) => {
-        document.getElementById('high-risk-value').textContent = e.target.value + '%';
-    });
-    
-    document.getElementById('medium-risk-threshold').addEventListener('input', (e) => {
-        document.getElementById('medium-risk-value').textContent = e.target.value + '%';
-    });
-    
-    // Save settings
-    saveSettingsBtn.addEventListener('click', () => {
-        // Gather all settings
-        currentSettings = {
-            soundEnabled: document.getElementById('sound-enabled').checked,
-            vibrationEnabled: document.getElementById('vibration-enabled').checked,
-            tempUnit: document.getElementById('temp-unit').value,
-            distanceUnit: document.getElementById('distance-unit').value,
-            autoRefreshEnabled: document.getElementById('auto-refresh-enabled').checked,
-            refreshInterval: parseInt(document.getElementById('refresh-interval').value),
-            mapStyle: document.getElementById('map-style').value,
-            showTraffic: document.getElementById('show-traffic').checked,
-            showBridges: document.getElementById('show-bridges').checked,
-            highRiskThreshold: parseInt(document.getElementById('high-risk-threshold').value),
-            mediumRiskThreshold: parseInt(document.getElementById('medium-risk-threshold').value)
-        };
-        
-        // Save to localStorage
-        localStorage.setItem('quantumBlackIceSettings', JSON.stringify(currentSettings));
-        
-        // Apply settings
-        applySettings();
-        
-        // Show success message
-        showAlert('✅ Settings saved successfully!', 'success');
-        
-        // Close modal
-        settingsModal.style.display = 'none';
-    });
-    
-    // Apply settings to the app
-    function applySettings() {
-        // Update auto-refresh interval
-        if (window.refreshInterval) {
-            clearInterval(window.refreshInterval);
-        }
-        
-        if (currentSettings.autoRefreshEnabled) {
-            window.refreshInterval = setInterval(() => {
-                // Fetch fresh weather data instead of updating without data
-                fetchWeatherData();
-            }, currentSettings.refreshInterval * 1000);
-        }
-        
-        // Apply map style immediately
-        applyMapStyle(currentSettings.mapStyle);
-        
-        // Apply traffic layer setting
-        if (currentSettings.showTraffic && !trafficLayer) {
-            fetchTrafficLayer();
-        } else if (!currentSettings.showTraffic && trafficLayer) {
-            map.removeLayer(trafficLayer);
-            trafficLayer = null;
-        }
-        
-        // Apply bridge hazards setting
-        if (currentSettings.showBridges && currentLocation.lat) {
-            document.getElementById('road-risk-layer').checked = true;
-            fetchRoadRisks();
-        } else if (!currentSettings.showBridges) {
-            clearRoadRiskMarkers();
-        }
-        
-        // Update displayed temperatures if currently showing
-        convertTemperaturesInUI();
-    }
-    
-    // Apply map style function
-    function applyMapStyle(style) {
-        // Remove existing tile layers except user marker
-        map.eachLayer((layer) => {
-            if (layer instanceof L.TileLayer) {
-                map.removeLayer(layer);
-            }
-        });
-        
-        // Add new tile layer based on style
-        let tileUrl, options;
-        
-        switch(style) {
-            case 'satellite':
-                tileUrl = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-                options = { attribution: 'Esri, Maxar, Earthstar Geographics' };
-                break;
-            case 'dark':
-                tileUrl = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-                options = { attribution: 'CartoDB' };
-                break;
-            case 'street':
-            default:
-                tileUrl = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-                options = { attribution: 'OpenStreetMap' };
-                break;
-        }
-        
-        L.tileLayer(tileUrl, options).addTo(map);
-        
-        // Re-add user marker if it exists
-        if (userMarker) {
-            userMarker.addTo(map);
-        }
-        
-        console.log('✅ Map style changed to:', style);
-    }
-    
-    // Convert all temperatures in the UI based on unit preference
-    function convertTemperaturesInUI() {
-        const tempElements = document.querySelectorAll('[data-temp-f]');
-        tempElements.forEach(el => {
-            const tempF = parseFloat(el.getAttribute('data-temp-f'));
-            if (!isNaN(tempF)) {
-                if (currentSettings.tempUnit === 'C') {
-                    const tempC = (tempF - 32) * 5/9;
-                    el.textContent = tempC.toFixed(1) + '°C';
-                } else {
-                    el.textContent = tempF.toFixed(1) + '°F';
-                }
-            }
-        });
-    }
-    
-    // Helper function to get current temperature unit
-    function getCurrentTempUnit() {
-        return currentSettings.tempUnit;
-    }
-    
-    // Helper function to format temperature with current unit
-    function formatTemperature(tempF) {
-        if (currentSettings.tempUnit === 'C') {
-            const tempC = (tempF - 32) * 5/9;
-            return tempC.toFixed(1) + '°C';
-        }
-        return tempF.toFixed(1) + '°F';
-    }
-    
-    // Helper function to format distance with current unit
-    function formatDistance(miles) {
-        if (currentSettings.distanceUnit === 'km') {
-            const km = miles * 1.60934;
-            return km.toFixed(2) + ' km';
-        }
-        return miles.toFixed(2) + ' mi';
-    }
-    
-    // Load settings on page load
-    loadSettings();
-    applySettings();
     
     // Alert close
     document.getElementById('alert-close').addEventListener('click', () => {
@@ -3305,492 +2550,344 @@ function setupEventListeners() {
             getUserLocation();
         }
     });
-    
-    document.getElementById('layers-btn').addEventListener('click', () => {
-        const selector = document.getElementById('layer-selector');
-        selector.style.display = selector.style.display === 'none' ? 'block' : 'none';
-    });
-    
-    // Layer toggles
-    document.getElementById('radar-layer').addEventListener('change', (e) => {
-        if (e.target.checked) {
-            fetchRadarLayer();
-        } else if (radarLayer) {
-            map.removeLayer(radarLayer);
-        }
-    });
-    
-    document.getElementById('temp-layer').addEventListener('change', (e) => {
-        if (e.target.checked) {
-            fetchTemperatureLayer();
-        } else if (temperatureLayer) {
-            map.removeLayer(temperatureLayer);
-        }
-    });
-    
-    document.getElementById('wind-layer').addEventListener('change', (e) => {
-        if (e.target.checked) {
-            fetchWindLayer();
-        } else if (windLayer) {
-            map.removeLayer(windLayer);
-        }
-    });
-    
-    document.getElementById('satellite-layer').addEventListener('change', (e) => {
-        if (e.target.checked) {
-            fetchSatelliteLayer();
-        } else if (satelliteLayer) {
-            map.removeLayer(satelliteLayer);
-        }
-    });
-    
-    document.getElementById('traffic-layer').addEventListener('change', (e) => {
-        if (e.target.checked) {
-            fetchTrafficLayer();
-        } else if (trafficLayer) {
-            map.removeLayer(trafficLayer);
-        }
-    });
-    
-    document.getElementById('road-risk-layer').addEventListener('change', (e) => {
-        if (e.target.checked) {
-            fetchRoadRisks();
-        } else {
-            clearRoadRiskMarkers();
-        }
+
+    // Map layer chips (choices are remembered in Settings)
+    document.querySelectorAll('.map-chip').forEach(chip => {
+        chip.addEventListener('click', () => {
+            const key = chip.dataset.layer;
+            const layers = AppSettings.get().mapLayers;
+            AppSettings.set({ mapLayers: { ...layers, [key]: !layers[key] } });
+        });
     });
     
     // Bottom navigation
     document.querySelectorAll('.nav-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const view = btn.dataset.view;
-            switchView(view);
-        });
+        btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
-    
-    // Viz tab buttons
-    const vizToggleForecast = document.getElementById('viz-toggle-forecast');
-    const vizToggleComparison = document.getElementById('viz-toggle-comparison');
-    const vizToggleTimelapse = document.getElementById('viz-toggle-timelapse');
-    const vizToggleTemp = document.getElementById('viz-toggle-temp');
-    const vizTogglePrecip = document.getElementById('viz-toggle-precip');
-    const vizToggleWind = document.getElementById('viz-toggle-wind');
-    
-    if (vizToggleForecast) {
-        vizToggleForecast.addEventListener('click', () => {
-            const content = document.getElementById('viz-content-forecast');
-            const isVisible = content.style.display !== 'none';
-            
-            if (isVisible) {
-                content.style.display = 'none';
-                vizToggleForecast.classList.remove('active');
-                // Remove chart if it exists
-                const chart = document.getElementById('forecast-chart-card');
-                if (chart) chart.remove();
-            } else {
-                content.style.display = 'block';
-                vizToggleForecast.classList.add('active');
-                // Create chart in this container
-                fetch24HourRiskForecast(content);
-            }
-        });
+}
+
+// ============================================================================
+// SETTINGS: apply each change to the whole app
+// ============================================================================
+
+function onSettingsChanged(settings, changed) {
+    const has = (...keys) => keys.some(k => changed.includes(k));
+    if (has('darkMode')) applyTheme(settings);
+    if (has('tempUnit', 'distanceUnit', 'windUnit', 'timeFormat')) {
+        replayRenders();
+        ForecastTab.rerender();
+        renderGridLayers();
+        renderMapLegend();
     }
-    
-    if (vizToggleComparison) {
-        vizToggleComparison.addEventListener('click', () => {
-            const content = document.getElementById('viz-content-comparison');
-            const isVisible = content.style.display !== 'none';
-            
-            if (isVisible) {
-                content.style.display = 'none';
-                vizToggleComparison.classList.remove('active');
-                comparisonMode = false;
-                hideComparison();
-            } else {
-                content.style.display = 'block';
-                vizToggleComparison.classList.add('active');
-                comparisonMode = true;
-                fetchComparisonData().then(() => displayComparison(content));
-            }
-        });
+    if (has('mapStyle')) applyBaseLayer();
+    if (has('mapLayers')) applyMapLayers();
+    if (has('autoRefreshEnabled', 'refreshMinutes')) startPeriodicUpdates();
+    if (has('routes', 'alertLevel')) ForecastTab.loadRoutes(false).catch(() => {});
+    if (has('alertLevel', 'quietHoursEnabled', 'quietStart', 'quietEnd', 'tempUnit', 'distanceUnit', 'windUnit', 'timeFormat')) {
+        DriverAlerts.rerender();
+        ForecastTab.rerender();
     }
-    
-    if (vizToggleTimelapse) {
-        const startBtn = document.getElementById('timelapse-start');
-        const stopBtn = document.getElementById('timelapse-stop');
-        
-        vizToggleTimelapse.addEventListener('click', () => {
-            const content = document.getElementById('viz-content-timelapse');
-            const isVisible = content.style.display !== 'none';
-            
-            if (isVisible) {
-                content.style.display = 'none';
-                vizToggleTimelapse.classList.remove('active');
-                stopTimelapse();
-            } else {
-                content.style.display = 'block';
-                vizToggleTimelapse.classList.add('active');
-            }
-        });
-        
-        if (startBtn) {
-            startBtn.addEventListener('click', () => {
-                startTimelapse();
-                startBtn.style.display = 'none';
-                stopBtn.style.display = 'inline-block';
-            });
-        }
-        
-        if (stopBtn) {
-            stopBtn.addEventListener('click', () => {
-                stopTimelapse();
-                stopBtn.style.display = 'none';
-                startBtn.style.display = 'inline-block';
-            });
-        }
-    }
-    
-    if (vizToggleTemp) {
-        vizToggleTemp.addEventListener('click', () => {
-            toggleHeatmapLayer('temperature');
-            vizToggleTemp.classList.toggle('active');
-            showAlert('Switch to Map tab to see temperature heatmap', 'info');
-        });
-    }
-    
-    if (vizTogglePrecip) {
-        vizTogglePrecip.addEventListener('click', () => {
-            toggleHeatmapLayer('precipitation');
-            vizTogglePrecip.classList.toggle('active');
-            showAlert('Switch to Map tab to see precipitation heatmap', 'info');
-        });
-    }
-    
-    if (vizToggleWind) {
-        vizToggleWind.addEventListener('click', () => {
-            toggleHeatmapLayer('wind');
-            vizToggleWind.classList.toggle('active');
-            showAlert('Switch to Map tab to see wind heatmap', 'info');
-        });
+    if (has('startLocation') && settings.startLocation === 'home' && settings.home) {
+        setLocation(settings.home.lat, settings.home.lng, settings.home.name, 'home');
+    } else if (has('startLocation') && settings.startLocation === 'gps' && locationSource === 'home') {
+        getUserLocation();
     }
 }
 
-// Fetch radar layers
+// ============================================================================
+// MAP TAB: one full-screen map with every layer
+// ============================================================================
+
+const BASE_STYLES = {
+    street: ['https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', '© OpenStreetMap contributors'],
+    dark: ['https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', '© OpenStreetMap contributors © CARTO'],
+    light: ['https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', '© OpenStreetMap contributors © CARTO'],
+};
+
+function applyBaseLayer() {
+    if (!map) return;
+    const [url, attribution] = BASE_STYLES[AppSettings.get().mapStyle] || BASE_STYLES.street;
+    if (baseLayer) map.removeLayer(baseLayer);
+    baseLayer = L.tileLayer(url, { maxZoom: 19, zIndex: 1, attribution }).addTo(map);
+}
+
+// Bridges, crashes and road hazards all follow the "Bridges & hazards" chip
+let roadRiskLayer = null;
+function hazardLayers() {
+    return [bridgeLayer, hazardLayer, roadRiskLayer].filter(Boolean);
+}
+function showWithHazards(layer) {
+    if (map && AppSettings.get().mapLayers.hazards) layer.addTo(map);
+    return layer;
+}
+
+function inContiguousUS(lat, lng) {
+    return lat >= 24 && lat <= 50 && lng >= -125 && lng <= -66;
+}
+
+// Radar: NEXRAD in the lower 48 (Iowa Environmental Mesonet), RainViewer everywhere else
 async function fetchRadarLayer() {
+    const { lat, lng } = currentLocation;
     try {
-        const response = await fetch(`${API_BASE}/api/radar/layers`);
-        const data = await response.json();
-        
-        if (data.layers && data.layers.length > 0) {
-            const latestLayer = data.layers[data.layers.length - 1];
-            if (radarLayer) map.removeLayer(radarLayer);
-            radarLayer = L.tileLayer(latestLayer.url, {
-                opacity: 0.6
-            }).addTo(map);
+        let layer;
+        if (!Number.isFinite(lat) || inContiguousUS(lat, lng)) {
+            layer = L.tileLayer(`https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png?_=${Date.now()}`, {
+                opacity: 0.6, zIndex: 5, attribution: 'Radar: Iowa Environmental Mesonet (NWS NEXRAD)'
+            });
+        } else {
+            const res = await fetch('https://api.rainviewer.com/public/weather-maps.json');
+            const data = await res.json();
+            const frame = data.radar?.past?.[data.radar.past.length - 1];
+            if (!frame) throw new Error('No radar frame');
+            layer = L.tileLayer(`${data.host}${frame.path}/256/{z}/{x}/{y}/2/1_1.png`, {
+                opacity: 0.6, zIndex: 5, maxNativeZoom: 7, attribution: 'Radar: RainViewer'
+            });
         }
+        if (radarLayer) map.removeLayer(radarLayer);
+        radarLayer = layer;
+        if (AppSettings.get().mapLayers.radar) radarLayer.addTo(map);
     } catch (error) {
         console.error('Radar layer fetch failed:', error);
+        showAlert('Radar is unavailable right now', 'info');
     }
 }
 
-async function fetchTemperatureLayer() {
-    // Temperature overlay (would need OpenWeatherMap API key)
-    showAlert('Temperature layer requires API key', 'info');
-}
-
-async function fetchWindLayer() {
-    // Wind overlay (would need OpenWeatherMap API key)
-    showAlert('Wind layer requires API key', 'info');
-}
-
-async function fetchSatelliteLayer() {
-    try {
-        const response = await fetch(
-            `${API_BASE}/api/satellite/imagery?lat=${currentLocation.lat}&lng=${currentLocation.lng}`
-        );
-        const data = await response.json();
-        
-        if (data.image_url) {
-            if (satelliteLayer) map.removeLayer(satelliteLayer);
-            satelliteLayer = L.tileLayer(data.image_url, {
-                opacity: 0.5
-            }).addTo(map);
-        }
-    } catch (error) {
-        console.error('Satellite layer fetch failed:', error);
+function fetchSatelliteLayer() {
+    if (!satelliteLayer) {
+        satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+            maxZoom: 19, zIndex: 2, attribution: 'Imagery: Esri, Maxar, Earthstar Geographics'
+        });
     }
+    if (AppSettings.get().mapLayers.satellite) satelliteLayer.addTo(map);
 }
 
 async function fetchTrafficLayer() {
-    console.log('🚦 Fetching traffic layer...');
     try {
         const response = await fetch(`${API_BASE}/api/traffic/tile-url`);
         const data = await response.json();
-        
         if (data.available && data.tile_url) {
             if (trafficLayer) map.removeLayer(trafficLayer);
             const url = data.tile_url.startsWith('http') ? data.tile_url : `${API_BASE}${data.tile_url}`;
-            trafficLayer = L.tileLayer(url, {
-                opacity: 0.7,
-                zIndex: 1000,
-                attribution: data.attribution || ''
-            }).addTo(map);
-            console.log('✅ Traffic layer added');
-            showAlert('Live traffic overlay enabled', 'success');
+            trafficLayer = L.tileLayer(url, { opacity: 0.7, zIndex: 6, attribution: data.attribution || 'Traffic: TomTom' });
+            if (AppSettings.get().mapLayers.traffic) trafficLayer.addTo(map);
         } else {
-            console.warn('⚠️ Traffic layer not available:', data.message);
             showAlert(data.message || 'Traffic map is not available right now', 'info');
-            // Uncheck the box
-            document.getElementById('traffic-layer').checked = false;
+            AppSettings.set({ mapLayers: { ...AppSettings.get().mapLayers, traffic: false } });
         }
     } catch (error) {
         console.error('❌ Traffic layer fetch failed:', error);
         showAlert('Unable to load traffic data', 'error');
-        document.getElementById('traffic-layer').checked = false;
+        AppSettings.set({ mapLayers: { ...AppSettings.get().mapLayers, traffic: false } });
     }
 }
 
-async function fetchRoadRisks() {
-    if (!currentLocation.lat || !currentLocation.lng) {
-        console.warn('⚠️ No location available for road risk analysis');
-        return;
+// Temperature and wind: real readings on a grid around you (Open-Meteo, via the server)
+let gridData = null;
+let gridFetchedAt = 0;
+
+async function fetchGridData(force = false) {
+    const { lat, lng } = currentLocation;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const near = gridData && Math.abs(gridData.lat - lat) < 0.05 && Math.abs(gridData.lng - lng) < 0.05;
+    if (!force && near && Date.now() - gridFetchedAt < 10 * 60 * 1000) return renderGridLayers();
+    try {
+        const res = await fetch(`${API_BASE}/api/map/grid?lat=${lat}&lon=${lng}`);
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || 'Grid unavailable');
+        gridData = { ...data, lat, lng };
+        gridFetchedAt = Date.now();
+        renderGridLayers();
+    } catch (error) {
+        console.warn('Temperature and wind map unavailable:', error.message);
+        showAlert('Temperature and wind map is unavailable right now', 'info');
     }
-    
-    console.log('🌉 Fetching road risks...');
+}
+
+function tempColor(f) {
+    if (!Number.isFinite(f)) return '#6b7280';
+    if (f <= 20) return '#7c3aed';
+    if (f <= 28) return '#2563eb';
+    if (f <= 32) return '#06b6d4';
+    if (f <= 36) return '#eab308';
+    if (f <= 50) return '#f97316';
+    return '#dc2626';
+}
+
+function renderGridLayers() {
+    if (!map || typeof L === 'undefined') return;
+    if (!temperatureLayer) temperatureLayer = L.layerGroup();
+    if (!windLayer) windLayer = L.layerGroup();
+    temperatureLayer.clearLayers();
+    windLayer.clearLayers();
+    (gridData?.points || []).forEach(p => {
+        L.marker([p.lat, p.lon], {
+            interactive: false,
+            icon: L.divIcon({ className: 'grid-temp', iconSize: [46, 22],
+                html: `<span style="background:${tempColor(p.temperature_f)}">${fmtTemp(p.temperature_f)}</span>` })
+        }).addTo(temperatureLayer);
+        if (Number.isFinite(p.wind_mph)) {
+            const toward = ((p.wind_direction ?? 0) + 180) % 360;  // arrows point where the wind blows
+            L.marker([p.lat, p.lon], {
+                interactive: false,
+                icon: L.divIcon({ className: 'grid-wind', iconSize: [56, 40], iconAnchor: [28, 6],
+                    html: `<i style="transform:rotate(${toward}deg)">↑</i><span>${fmtSpeed(p.wind_mph)}</span>` })
+            }).addTo(windLayer);
+        }
+    });
+    const layers = AppSettings.get().mapLayers;
+    [[temperatureLayer, layers.temperature], [windLayer, layers.wind]].forEach(([layer, on]) => {
+        if (on && !map.hasLayer(layer)) layer.addTo(map);
+        if (!on && map.hasLayer(layer)) map.removeLayer(layer);
+    });
+}
+
+function renderMapLegend() {
+    const el = document.getElementById('map-legend');
+    if (!el) return;
+    const layers = AppSettings.get().mapLayers;
+    const parts = [];
+    if (layers.radar) parts.push('<div class="legend-row"><span class="legend-label">Radar</span><span class="legend-bar radar"></span><span class="legend-ends">light → heavy</span></div>');
+    if (layers.temperature) {
+        const stops = [20, 28, 32, 36, 50].map(t => `<span class="legend-chip" style="background:${tempColor(t)}">${fmtTemp(t)}</span>`).join('');
+        parts.push(`<div class="legend-row"><span class="legend-label">Temp</span>${stops}</div>`);
+    }
+    if (layers.wind) parts.push(`<div class="legend-row"><span class="legend-label">Wind</span><span class="legend-ends">arrows show where it blows, in ${windUnitLabel()}</span></div>`);
+    if (layers.hazards) {
+        parts.push(`<div class="legend-row"><span class="legend-label">Bridges</span>${['critical', 'high', 'moderate', 'low'].map(r =>
+            `<span class="legend-dot" style="background:${BRIDGE_RISK_COLORS[r]}"></span>${BRIDGE_RISK_LABELS[r]}`).join(' ')}</div>`);
+    }
+    if (gridData?.observed_at && (layers.temperature || layers.wind)) {
+        parts.push(`<div class="legend-note">Temperature and wind from Open-Meteo, ${fmtTime(gridData.observed_at)}</div>`);
+    }
+    el.innerHTML = parts.join('');
+    el.style.display = parts.length ? '' : 'none';
+}
+
+// Turn each layer on or off to match the chips
+function applyMapLayers() {
+    if (!map) return;
+    const layers = AppSettings.get().mapLayers;
+    document.querySelectorAll('.map-chip').forEach(chip => {
+        const on = !!layers[chip.dataset.layer];
+        chip.classList.toggle('active', on);
+        chip.setAttribute('aria-pressed', String(on));
+    });
+
+    const toggleLayer = (layer, on, load) => {
+        if (on && !layer) { load(); return; }
+        if (!layer) return;
+        if (on && !map.hasLayer(layer)) layer.addTo(map);
+        if (!on && map.hasLayer(layer)) map.removeLayer(layer);
+    };
+    toggleLayer(radarLayer, layers.radar, fetchRadarLayer);
+    toggleLayer(satelliteLayer, layers.satellite, fetchSatelliteLayer);
+    toggleLayer(trafficLayer, layers.traffic, fetchTrafficLayer);
+    if (layers.temperature || layers.wind) fetchGridData();
+    else renderGridLayers();
+    hazardLayers().forEach(layer => {
+        if (layers.hazards && !map.hasLayer(layer)) layer.addTo(map);
+        if (!layers.hazards && map.hasLayer(layer)) map.removeLayer(layer);
+    });
+    if (layers.hazards && !roadRiskLayer && currentLocation.lat) fetchRoadRisks();
+    renderMapLegend();
+}
+
+// Overpasses and tunnels from OpenStreetMap (bridges come from the bridge freeze check)
+async function fetchRoadRisks() {
+    if (!currentLocation.lat || !currentLocation.lng) return;
     try {
         const response = await fetch(
             `${API_BASE}/api/road/analyze?lat=${currentLocation.lat}&lon=${currentLocation.lng}&radius=5000`
         );
         const data = await response.json();
-        
-        console.log('✅ Road risks received:', data);
-        
-        // Clear existing markers
-        clearRoadRiskMarkers();
-        
-        // Add bridge markers (RED - highest risk)
-        data.bridges?.forEach(bridge => {
-            const marker = L.marker(bridge.center, {
-                icon: L.divIcon({
-                    className: 'road-risk-marker bridge-marker',
-                    html: '<span class="marker-icon">🌉</span>',
-                    iconSize: [30, 30]
-                })
-            }).addTo(map);
-            
-            marker.bindPopup(`
-                <div class="risk-popup">
-                    <h3>⚠️ BRIDGE - HIGH RISK</h3>
-                    <p><strong>${bridge.name}</strong></p>
-                    <p>Bridges freeze FIRST! Risk multiplier: ${bridge.risk_multiplier}x</p>
-                    <p>Distance: ${bridge.distance}m</p>
-                </div>
-            `);
-            
-            roadRiskMarkers.push(marker);
-        });
-        
-        // Add overpass markers (ORANGE - high risk)
-        data.overpasses?.forEach(overpass => {
-            const marker = L.marker(overpass.center, {
-                icon: L.divIcon({
-                    className: 'road-risk-marker overpass-marker',
-                    html: '<span class="marker-icon">🛣️</span>',
-                    iconSize: [28, 28]
-                })
-            }).addTo(map);
-            
-            marker.bindPopup(`
-                <div class="risk-popup">
-                    <h3>⚠️ OVERPASS</h3>
-                    <p><strong>${overpass.name}</strong></p>
-                    <p>Elevated roads freeze early. Risk: ${overpass.risk_multiplier}x</p>
-                    <p>Distance: ${overpass.distance}m</p>
-                </div>
-            `);
-            
-            roadRiskMarkers.push(marker);
-        });
-        
-        // Add tunnel markers (YELLOW - moderate risk at entrances)
-        data.tunnels?.forEach(tunnel => {
-            const marker = L.marker(tunnel.center, {
-                icon: L.divIcon({
-                    className: 'road-risk-marker tunnel-marker',
-                    html: '<span class="marker-icon">🚇</span>',
-                    iconSize: [26, 26]
-                })
-            }).addTo(map);
-            
-            marker.bindPopup(`
-                <div class="risk-popup">
-                    <h3>⚠️ TUNNEL ENTRANCE</h3>
-                    <p><strong>${tunnel.name}</strong></p>
-                    <p>Ice forms at temperature transitions</p>
-                    <p>Distance: ${tunnel.distance}m</p>
-                </div>
-            `);
-            
-            roadRiskMarkers.push(marker);
-        });
-        
-        // Update hazards card
-        updateHazardsDisplay(data);
-        
-        const totalHazards = (data.bridges?.length || 0) + 
-                           (data.overpasses?.length || 0) + 
-                           (data.tunnels?.length || 0);
-        
-        if (totalHazards > 0) {
-            showAlert(`Found ${totalHazards} road hazards nearby`, 'warning');
-        } else {
-            showAlert('No major road hazards detected nearby', 'success');
-        }
-        
+        if (!roadRiskLayer) roadRiskLayer = showWithHazards(L.layerGroup());
+        roadRiskLayer.clearLayers();
+        const add = (item, icon, size, title, note) => {
+            if (!Array.isArray(item.center)) return;
+            L.marker(item.center, {
+                icon: L.divIcon({ className: 'road-risk-marker', html: `<span class="marker-icon">${icon}</span>`, iconSize: [size, size] })
+            }).bindPopup(`<div class="risk-popup"><h3>${title}</h3><p><strong>${escapeHtml(item.name || '')}</strong></p>
+                <p>${note}</p><p>${fmtDistMeters(item.distance)} away</p></div>`).addTo(roadRiskLayer);
+        };
+        (data.overpasses || []).forEach(o => add(o, '🛣️', 28, '⚠️ Overpass', 'Elevated roads freeze before ground level.'));
+        (data.tunnels || []).forEach(t => add(t, '🚇', 26, '⚠️ Tunnel entrance', 'Ice can form where temperatures change.'));
     } catch (error) {
         console.error('❌ Road risk fetch failed:', error);
-        showAlert('Unable to load road risk data', 'error');
     }
 }
 
-function clearRoadRiskMarkers() {
-    roadRiskMarkers.forEach(marker => map.removeLayer(marker));
-    roadRiskMarkers = [];
-}
+// ============================================================================
+// TABS
+// ============================================================================
 
-function updateHazardsDisplay(data) {
-    const content = document.getElementById('hazards-content');
-    if (!content) return;  // card removed: the map layer still shows the markers
-    
-    const totalBridges = data.bridges?.length || 0;
-    const totalOverpasses = data.overpasses?.length || 0;
-    const totalTunnels = data.tunnels?.length || 0;
-    const totalCurves = data.dangerous_curves?.length || 0;
-    
-    if (totalBridges + totalOverpasses + totalTunnels === 0) {
-        content.innerHTML = `
-            <div class="no-hazards">
-                <span class="success-icon">✅</span>
-                <p>No major road hazards detected within 5km</p>
-            </div>
-        `;
-        return;
-    }
-    
-    let html = '<div class="hazards-list">';
-    
-    if (totalBridges > 0) {
-        const closest = data.bridges[0];
-        html += `
-            <div class="hazard-item critical">
-                <span class="hazard-icon">🌉</span>
-                <div class="hazard-details">
-                    <div class="hazard-title">⚠️ ${totalBridges} Bridge${totalBridges > 1 ? 's' : ''} Nearby</div>
-                    <div class="hazard-subtitle">Closest: ${closest.name} (${closest.distance}m)</div>
-                    <div class="hazard-warning">Bridges freeze FIRST - even if roads are clear!</div>
-                </div>
-            </div>
-        `;
-    }
-    
-    if (totalOverpasses > 0) {
-        const closest = data.overpasses[0];
-        html += `
-            <div class="hazard-item high">
-                <span class="hazard-icon">🛣️</span>
-                <div class="hazard-details">
-                    <div class="hazard-title">${totalOverpasses} Overpass${totalOverpasses > 1 ? 'es' : ''}</div>
-                    <div class="hazard-subtitle">Closest: ${closest.name} (${closest.distance}m)</div>
-                    <div class="hazard-warning">Elevated roads freeze before ground level</div>
-                </div>
-            </div>
-        `;
-    }
-    
-    if (totalTunnels > 0) {
-        html += `
-            <div class="hazard-item medium">
-                <span class="hazard-icon">🚇</span>
-                <div class="hazard-details">
-                    <div class="hazard-title">${totalTunnels} Tunnel${totalTunnels > 1 ? 's' : ''}</div>
-                    <div class="hazard-warning">Ice at temperature transitions</div>
-                </div>
-            </div>
-        `;
-    }
-    
-    if (totalCurves > 0) {
-        html += `
-            <div class="hazard-item medium">
-                <span class="hazard-icon">🔄</span>
-                <div class="hazard-details">
-                    <div class="hazard-title">${totalCurves} Dangerous Curve${totalCurves > 1 ? 's' : ''}</div>
-                    <div class="hazard-warning">Reduce speed if icy</div>
-                </div>
-            </div>
-        `;
-    }
-    
-    html += '</div>';
-    content.innerHTML = html;
-}
+const VIEWS = ['home', 'map', 'forecast', 'alerts', 'settings'];
 
-// View switching (for future multi-view support)
 function switchView(view) {
+    if (!VIEWS.includes(view)) view = 'home';
     currentView = view;
-    
-    // Update active nav button
-    document.querySelectorAll('.nav-btn').forEach(btn => {
-        btn.classList.remove('active');
-    });
-    document.querySelector(`[data-view="${view}"]`).classList.add('active');
-    
-    // Hide/show views
-    const mainContent = document.querySelector('.main-content');
-    const vizView = document.getElementById('viz-view');
-    
-    if (view === 'viz') {
-        // Show viz view, hide main content
-        mainContent.style.display = 'none';
-        vizView.style.display = 'block';
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else {
-        // Show main content, hide viz view
-        mainContent.style.display = 'block';
-        vizView.style.display = 'none';
-        
-        // Scroll to relevant section
-        if (view === 'map') {
-            document.querySelector('.map-card').scrollIntoView({ behavior: 'smooth' });
-        } else if (view === 'alerts') {
-            document.querySelector('.activity-card').scrollIntoView({ behavior: 'smooth' });
-        } else {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
+    document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.view === view));
+    VIEWS.forEach(v => document.getElementById(`view-${v}`)?.classList.toggle('active', v === view));
+    document.body.classList.toggle('map-open', view === 'map');
+    window.scrollTo({ top: 0 });
+
+    if (view === 'map' && map) {
+        setTimeout(() => map.invalidateSize(), 50);
+        applyMapLayers();
+    } else if (view === 'forecast') {
+        ForecastTab.load();
+    } else if (view === 'alerts') {
+        DriverAlerts.rerender();
+    } else if (view === 'settings') {
+        SettingsTab.sync();
     }
 }
 
-// Periodic updates
+// ============================================================================
+// REFRESHING
+// ============================================================================
+
+// Forecast, routes and official alerts for the current place
+function refreshOutlook() {
+    ForecastTab.load();
+    fetchNwsAlerts();
+}
+
+const WINTER_ALERT = /winter|ice|icy|freez|snow|sleet|blizzard|frost|cold|wind chill/i;
+async function fetchNwsAlerts() {
+    const { lat, lng } = currentLocation;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    try {
+        const res = await fetch(`${API_BASE}/api/weather/alerts?lat=${lat}&lon=${lng}`);
+        const data = await res.json();
+        DriverAlerts.update('nws', (data.alerts || []).filter(a => WINTER_ALERT.test(`${a.event} ${a.headline || ''}`)));
+    } catch (error) {
+        console.warn('Weather service alerts unavailable:', error.message);
+    }
+}
+
+function refreshAll(force = false) {
+    if (!currentLocation.lat || !currentLocation.lng) return;
+    fetchWeatherData();
+    if (force) ForecastTab.load(true);
+    const layers = AppSettings.get().mapLayers;
+    if (radarLayer && layers.radar) fetchRadarLayer();
+    if (layers.temperature || layers.wind) fetchGridData(force);
+    if (layers.hazards) fetchRoadRisks();
+}
+
+let refreshTimer = null;
+let mlStatusTimer = null;
 function startPeriodicUpdates() {
-    // Update weather every 5 minutes
-    setInterval(() => {
-        if (currentLocation.lat && currentLocation.lng) {
-            fetchWeatherData();
-            addActivityItem('Auto-refresh');
-        }
-    }, 300000); // 5 minutes
-    
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+    const settings = AppSettings.get();
+    if (settings.autoRefreshEnabled) {
+        const batterySaving = batteryLevel < 0.2 && !isCharging;
+        const minutes = batterySaving ? Math.max(5, settings.refreshMinutes) : settings.refreshMinutes;
+        refreshTimer = setInterval(() => refreshAll(false), minutes * 60 * 1000);
+    }
     // Check ML status every minute
-    setInterval(() => {
-        checkMLStatus();
-    }, 60000); // 1 minute
-    
-    // Update road risks every 10 minutes (if layer is enabled)
-    setInterval(() => {
-        if (document.getElementById('road-risk-layer').checked && currentLocation.lat) {
-            fetchRoadRisks();
-        }
-    }, 600000); // 10 minutes
+    if (!mlStatusTimer) mlStatusTimer = setInterval(checkMLStatus, 60000);
 }
 
 // Display data freshness indicators
@@ -4001,7 +3098,7 @@ function displayNearbyReports(reports) {
                 <span class="report-icon">${conditionEmoji}</span>
                 <div class="report-details">
                     <div class="report-condition">${report.actual_condition.toUpperCase()}</div>
-                    <div class="report-meta">${report.distance_miles} mi away • ${timeAgo}</div>
+                    <div class="report-meta">${fmtDist(report.distance_miles)} away • ${timeAgo}</div>
                 </div>
             </div>
         `;
@@ -4038,7 +3135,6 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
 window.addEventListener('appinstalled', () => {
     console.log('✅ PWA installed successfully');
-    addActivityItem('App installed to home screen');
     deferredPrompt = null;
 });
 

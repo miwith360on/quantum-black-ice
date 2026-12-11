@@ -30,7 +30,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     
     <!-- Mobile Styles (cache bust) -->
-    <link rel="stylesheet" href="mobile-styles.css?v=3.4">
+    <link rel="stylesheet" href="mobile-styles.css?v=4.0">
     
     <!-- Fonts -->
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -55,17 +55,6 @@
                             <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/>
                         </svg>
                     </button>
-                    <button class="icon-btn" id="theme-btn" aria-label="Toggle theme">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M12 3a9 9 0 1 0 9 9c0-.5 0-1-.1-1.5A7 7 0 0 1 12 3z"/>
-                        </svg>
-                    </button>
-                    <button class="icon-btn" id="settings-btn" aria-label="Settings">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="12" cy="12" r="3"/>
-                            <path d="M12 1v6m0 6v6m8.66-15.66l-4.24 4.24m-4.24 4.24l-4.24 4.24M23 12h-6m-6 0H1m20.66 8.66l-4.24-4.24m-4.24-4.24l-4.24-4.24"/>
-                        </svg>
-                    </button>
                 </div>
             </div>
         </header>
@@ -86,7 +75,7 @@
         </div>
 
         <!-- Main Content -->
-        <main class="main-content">
+        <main class="main-content view active" id="view-home">
             
             <!-- Risk Status Card -->
             <div class="card risk-card">
@@ -463,184 +452,62 @@
                 </div>
             </div>
 
-            <!-- Map Card -->
-            <div class="card map-card">
-                <h2 class="card-title">
-                    <span class="title-icon">🗺️</span>
-                    Live Radar
-                </h2>
-                <div class="map-container">
-                    <div id="map"></div>
-                    <div class="map-controls">
-                        <button class="map-btn" id="locate-btn" aria-label="Center on location">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <circle cx="12" cy="12" r="10"/>
-                                <circle cx="12" cy="12" r="3"/>
-                            </svg>
-                        </button>
-                        <button class="map-btn" id="layers-btn" aria-label="Toggle layers">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M12 2L2 7l10 5 10-5-10-5z"/>
-                                <path d="M2 17l10 5 10-5M2 12l10 5 10-5"/>
-                            </svg>
-                        </button>
-                    </div>
-                </div>
-                
-                <!-- Layer Selector -->
-                <div class="layer-selector" id="layer-selector" style="display: none;">
-                    <div class="layer-option">
-                        <input type="checkbox" id="radar-layer" checked>
-                        <label for="radar-layer">🌧️ Precipitation Radar</label>
-                    </div>
-                    <div class="layer-option">
-                        <input type="checkbox" id="temp-layer">
-                        <label for="temp-layer">🌡️ Temperature</label>
-                    </div>
-                    <div class="layer-option">
-                        <input type="checkbox" id="wind-layer">
-                        <label for="wind-layer">💨 Wind</label>
-                    </div>
-                    <div class="layer-option">
-                        <input type="checkbox" id="traffic-layer">
-                        <label for="traffic-layer">🚦 Live Traffic</label>
-                    </div>
-                    <div class="layer-option">
-                        <input type="checkbox" id="road-risk-layer" checked>
-                        <label for="road-risk-layer">🌉 Bridge/Road Hazards</label>
-                    </div>
-                    <div class="layer-option">
-                        <input type="checkbox" id="satellite-layer">
-                        <label for="satellite-layer">🛰️ Satellite</label>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Activity Feed -->
-            <div class="card activity-card">
-                <h2 class="card-title">
-                    <span class="title-icon">📡</span>
-                    Live Updates
-                </h2>
-                <div class="activity-feed" id="activity-feed">
-                    <div class="activity-item">
-                        <span class="activity-time">Now</span>
-                        <span class="activity-text">Connecting to live stream...</span>
-                    </div>
-                </div>
-            </div>
-
         </main>
 
-        <!-- Data Visualizations View (Hidden by default) -->
-        <div class="viz-view" id="viz-view" style="display: none;">
-            <div class="viz-view-header">
-                <h1>📊 Data Visualizations</h1>
-                <p>Advanced analytics and visual insights</p>
+        <!-- Map tab: one full-screen map with every layer -->
+        <section class="view map-view" id="view-map">
+            <div id="map"></div>
+            <div class="map-chips" id="map-chips" role="group" aria-label="Map layers">
+                <button type="button" class="map-chip" data-layer="radar">🌧️ Radar</button>
+                <button type="button" class="map-chip" data-layer="temperature">🌡️ Temperature</button>
+                <button type="button" class="map-chip" data-layer="wind">💨 Wind</button>
+                <button type="button" class="map-chip" data-layer="traffic">🚦 Traffic</button>
+                <button type="button" class="map-chip" data-layer="hazards">🌉 Bridges &amp; hazards</button>
+                <button type="button" class="map-chip" data-layer="satellite">🛰️ Satellite</button>
             </div>
-            
-            <div class="viz-view-content">
-                <!-- 24-Hour Forecast Chart -->
-                <div class="viz-section">
-                    <button class="viz-toggle-btn" id="viz-toggle-forecast">
-                        <div class="viz-btn-content">
-                            <span class="viz-btn-icon">📈</span>
-                            <div class="viz-btn-text">
-                                <div class="viz-btn-title">24-Hour Forecast</div>
-                                <div class="viz-btn-subtitle">Risk timeline for next 24 hours</div>
-                            </div>
-                            <span class="viz-btn-arrow">›</span>
-                        </div>
-                    </button>
-                    <div class="viz-content" id="viz-content-forecast" style="display: none;"></div>
-                </div>
-
-                <!-- Today vs Yesterday Comparison -->
-                <div class="viz-section">
-                    <button class="viz-toggle-btn" id="viz-toggle-comparison">
-                        <div class="viz-btn-content">
-                            <span class="viz-btn-icon">🔄</span>
-                            <div class="viz-btn-text">
-                                <div class="viz-btn-title">Today vs Yesterday</div>
-                                <div class="viz-btn-subtitle">Compare current conditions</div>
-                            </div>
-                            <span class="viz-btn-arrow">›</span>
-                        </div>
-                    </button>
-                    <div class="viz-content" id="viz-content-comparison" style="display: none;"></div>
-                </div>
-
-                <!-- Time-lapse Replay -->
-                <div class="viz-section">
-                    <button class="viz-toggle-btn" id="viz-toggle-timelapse">
-                        <div class="viz-btn-content">
-                            <span class="viz-btn-icon">⏱️</span>
-                            <div class="viz-btn-text">
-                                <div class="viz-btn-title">6-Hour Time-lapse</div>
-                                <div class="viz-btn-subtitle">Replay weather evolution</div>
-                            </div>
-                            <span class="viz-btn-arrow">›</span>
-                        </div>
-                    </button>
-                    <div class="viz-content" id="viz-content-timelapse" style="display: none;">
-                        <div class="timelapse-controls">
-                            <button class="btn-secondary" id="timelapse-start">▶️ Start</button>
-                            <button class="btn-secondary" id="timelapse-stop" style="display: none;">⏹️ Stop</button>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Temperature Heatmap -->
-                <div class="viz-section">
-                    <button class="viz-toggle-btn" id="viz-toggle-temp">
-                        <div class="viz-btn-content">
-                            <span class="viz-btn-icon">🌡️</span>
-                            <div class="viz-btn-text">
-                                <div class="viz-btn-title">Temperature Heatmap</div>
-                                <div class="viz-btn-subtitle">View regional temperature patterns</div>
-                            </div>
-                            <span class="viz-btn-arrow">›</span>
-                        </div>
-                    </button>
-                </div>
-
-                <!-- Precipitation Heatmap -->
-                <div class="viz-section">
-                    <button class="viz-toggle-btn" id="viz-toggle-precip">
-                        <div class="viz-btn-content">
-                            <span class="viz-btn-icon">💧</span>
-                            <div class="viz-btn-text">
-                                <div class="viz-btn-title">Precipitation Heatmap</div>
-                                <div class="viz-btn-subtitle">View rainfall/snow distribution</div>
-                            </div>
-                            <span class="viz-btn-arrow">›</span>
-                        </div>
-                    </button>
-                </div>
-
-                <!-- Wind Heatmap -->
-                <div class="viz-section">
-                    <button class="viz-toggle-btn" id="viz-toggle-wind">
-                        <div class="viz-btn-content">
-                            <span class="viz-btn-icon">💨</span>
-                            <div class="viz-btn-text">
-                                <div class="viz-btn-title">Wind Speed Heatmap</div>
-                                <div class="viz-btn-subtitle">View wind patterns across region</div>
-                            </div>
-                            <span class="viz-btn-arrow">›</span>
-                        </div>
-                    </button>
-                </div>
-
-                <div class="viz-info-box">
-                    <div class="viz-info-icon">💡</div>
-                    <div class="viz-info-text">
-                        <strong>Pro Tip:</strong> Heatmaps appear as overlays on the Map tab. 
-                        Switch to Map view after enabling them to see the visualization.
-                    </div>
-                </div>
+            <div class="map-controls">
+                <button class="map-btn" id="locate-btn" aria-label="Center on my location">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="12" cy="12" r="10"/>
+                        <circle cx="12" cy="12" r="3"/>
+                    </svg>
+                </button>
             </div>
-        </div>
+            <div class="map-legend" id="map-legend"></div>
+        </section>
+
+        <!-- 24 Hour Forecast tab -->
+        <section class="view forecast-view" id="view-forecast">
+            <div class="view-header">
+                <h2>24 Hour Forecast</h2>
+                <p id="forecast-place">Ice risk and temperature, hour by hour</p>
+            </div>
+            <div id="forecast-content"></div>
+            <div id="forecast-routes"></div>
+        </section>
+
+        <!-- Alerts tab -->
+        <section class="view alerts-view" id="view-alerts">
+            <div class="view-header">
+                <h2>Driver Warnings</h2>
+                <p id="alerts-summary">Checking roads and bridges near you…</p>
+            </div>
+            <div class="alerts-quiet" id="alerts-quiet" style="display:none;"></div>
+            <div id="alerts-list"></div>
+            <div class="alerts-footer">
+                <span id="alerts-updated"></span>
+                <span class="alerts-connection" id="alerts-connection"><span class="status-dot"></span><span class="status-text">Connecting…</span></span>
+            </div>
+        </section>
+
+        <!-- Settings tab -->
+        <section class="view settings-view" id="view-settings">
+            <div class="view-header">
+                <h2>Settings</h2>
+                <p>Changes save on this device as soon as you make them.</p>
+            </div>
+            <div id="settings-content"></div>
+        </section>
 
         <!-- Bottom Navigation -->
         <nav class="bottom-nav">
@@ -656,13 +523,14 @@
                 </svg>
                 <span>Map</span>
             </button>
-            <button class="nav-btn" data-view="viz">
+            <button class="nav-btn" data-view="forecast">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
                     <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/>
                 </svg>
-                <span>Charts</span>
+                <span>Forecast</span>
             </button>
             <button class="nav-btn" data-view="alerts">
+                <span class="nav-badge" id="alerts-badge" style="display:none;">0</span>
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
                     <path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2zm-2 1H8v-6c0-2.48 1.51-4.5 4-4.5s4 2.02 4 4.5v6z"/>
                 </svg>
@@ -680,161 +548,14 @@
         <div class="bottom-safe-area"></div>
     </div>
 
-    <!-- Settings Modal -->
-    <div class="modal" id="settings-modal" style="display: none;">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h2>⚙️ Settings</h2>
-                <button class="modal-close" id="settings-close">&times;</button>
-            </div>
-            <div class="modal-body">
-                
-                <!-- Notifications -->
-                <div class="settings-section">
-                    <h3 class="settings-section-title">🔔 Notifications</h3>
-                    <div class="setting-item">
-                        <label class="setting-label">
-                            <span>Sound Alerts</span>
-                            <input type="checkbox" id="sound-enabled" checked>
-                            <span class="toggle-switch"></span>
-                        </label>
-                    </div>
-                    <div class="setting-item">
-                        <label class="setting-label">
-                            <span>Vibration</span>
-                            <input type="checkbox" id="vibration-enabled" checked>
-                            <span class="toggle-switch"></span>
-                        </label>
-                    </div>
-                </div>
-
-                <!-- Units -->
-                <div class="settings-section">
-                    <h3 class="settings-section-title">🌡️ Units</h3>
-                    <div class="setting-item">
-                        <label class="setting-label-full">
-                            <span>Temperature</span>
-                            <select id="temp-unit" class="setting-select">
-                                <option value="F">Fahrenheit (°F)</option>
-                                <option value="C">Celsius (°C)</option>
-                            </select>
-                        </label>
-                    </div>
-                    <div class="setting-item">
-                        <label class="setting-label-full">
-                            <span>Distance</span>
-                            <select id="distance-unit" class="setting-select">
-                                <option value="mi">Miles</option>
-                                <option value="km">Kilometers</option>
-                            </select>
-                        </label>
-                    </div>
-                </div>
-
-                <!-- Auto-Refresh -->
-                <div class="settings-section">
-                    <h3 class="settings-section-title">🔄 Auto-Refresh</h3>
-                    <div class="setting-item">
-                        <label class="setting-label">
-                            <span>Enable Auto-Refresh</span>
-                            <input type="checkbox" id="auto-refresh-enabled" checked>
-                            <span class="toggle-switch"></span>
-                        </label>
-                    </div>
-                    <div class="setting-item">
-                        <label class="setting-label-full">
-                            <span>Refresh Interval</span>
-                            <select id="refresh-interval" class="setting-select">
-                                <option value="30">30 seconds</option>
-                                <option value="60" selected>1 minute</option>
-                                <option value="120">2 minutes</option>
-                                <option value="300">5 minutes</option>
-                            </select>
-                        </label>
-                    </div>
-                </div>
-
-                <!-- Map Settings -->
-                <div class="settings-section">
-                    <h3 class="settings-section-title">🗺️ Map</h3>
-                    <div class="setting-item">
-                        <label class="setting-label-full">
-                            <span>Map Style</span>
-                            <select id="map-style" class="setting-select">
-                                <option value="street">Street Map</option>
-                                <option value="satellite" selected>Satellite</option>
-                                <option value="dark">Dark Mode</option>
-                            </select>
-                        </label>
-                    </div>
-                    <div class="setting-item">
-                        <label class="setting-label">
-                            <span>Show Traffic Layer</span>
-                            <input type="checkbox" id="show-traffic" checked>
-                            <span class="toggle-switch"></span>
-                        </label>
-                    </div>
-                    <div class="setting-item">
-                        <label class="setting-label">
-                            <span>Show Bridge Hazards</span>
-                            <input type="checkbox" id="show-bridges" checked>
-                            <span class="toggle-switch"></span>
-                        </label>
-                    </div>
-                </div>
-
-                <!-- Alert Thresholds -->
-                <div class="settings-section">
-                    <h3 class="settings-section-title">⚠️ Alert Thresholds</h3>
-                    <div class="setting-item">
-                        <label class="setting-label-full">
-                            <span>High Risk Alert (>60%)</span>
-                            <input type="range" id="high-risk-threshold" min="50" max="90" value="60" class="setting-slider">
-                            <span class="slider-value" id="high-risk-value">60%</span>
-                        </label>
-                    </div>
-                    <div class="setting-item">
-                        <label class="setting-label-full">
-                            <span>Medium Risk Alert (>30%)</span>
-                            <input type="range" id="medium-risk-threshold" min="20" max="60" value="30" class="setting-slider">
-                            <span class="slider-value" id="medium-risk-value">30%</span>
-                        </label>
-                    </div>
-                </div>
-
-                <!-- About -->
-                <div class="settings-section">
-                    <h3 class="settings-section-title">ℹ️ About</h3>
-                    <div class="setting-item about-item">
-                        <div class="about-text">
-                            <strong>Quantum Black Ice Detection</strong><br>
-                            Version 2.0 - Advanced Edition<br>
-                            <small>© 2025 - All rights reserved</small>
-                        </div>
-                    </div>
-                    <div class="setting-item about-item">
-                        <div class="about-text">
-                            <strong>Powered by:</strong><br>
-                            🌍 Live weather: NOAA, OpenWeather, Open-Meteo<br>
-                            🌡️ DOT road sensors (Synoptic), when available<br>
-                            🌉 Bridges from OpenStreetMap<br>
-                            ⚛️ Experimental quantum-inspired freeze model<br>
-                            📡 IoT sensor network (demo)
-                        </div>
-                    </div>
-                </div>
-
-            </div>
-            <div class="modal-footer">
-                <button class="btn-primary" id="save-settings">Save Settings</button>
-            </div>
-        </div>
-    </div>
-
     <!-- Scripts -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
-    <script src="config.js?v=3.5"></script>
-    <script src="mobile.js?v=4.9"></script>
+    <script src="config.js?v=3.6"></script>
+    <script src="units.js?v=1.0"></script>
+    <script src="alerts.js?v=1.0"></script>
+    <script src="forecast.js?v=1.0"></script>
+    <script src="settings.js?v=1.0"></script>
+    <script src="mobile.js?v=5.0"></script>
 </body>
 </html>

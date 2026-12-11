@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 
 const code = readFileSync(new URL('../frontend/mobile.js', import.meta.url), 'utf8');
+const unitsCode = readFileSync(new URL('../frontend/units.js', import.meta.url), 'utf8');
 const start = code.indexOf('// Only the newest location request');
 const end = code.indexOf('// Get Quantum prediction', start);
 assert.ok(start >= 0 && end > start);
@@ -20,7 +21,9 @@ function harness(fetch) {
         getAdvancedPredictions() {}, getAccuracyUpgrades() {}, getQuantumPrediction() {},
         updateWeatherDisplay() {},
         updatePredictionDisplay(data) { document.getElementById('risk-percentage').textContent = `${data.risk_percent}%`; },
+        DriverAlerts: { update() {}, rerender() {} }, refreshOutlook() {},
     });
+    vm.runInContext(unitsCode, context);
     vm.runInContext(code.slice(start, end), context);
     return { context, document, run: (expression) => vm.runInContext(expression, context) };
 }
