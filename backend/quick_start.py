@@ -35,6 +35,7 @@ from bridge_finder import BridgeFinder
 from overnight_cooling_predictor import OvernightCoolingPredictor
 from recent_precipitation_tracker import RecentPrecipitationTracker
 from ice_risk_inputs import RiskInputError, observed_timestamp, read_number, score_current_risk
+import weather_grid
 
 load_dotenv()
 
@@ -1055,7 +1056,7 @@ def _openmeteo_hourly(lat, lon, hours=24):
     """Real hourly forecast from Open-Meteo (free, no key, worldwide), in °F and mph."""
     url = ("https://api.open-meteo.com/v1/forecast"
            f"?latitude={lat}&longitude={lon}"
-           "&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,precipitation,cloud_cover,wind_speed_10m"
+           "&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,precipitation,precipitation_probability,cloud_cover,wind_speed_10m"
            "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=auto&forecast_days=2")
     r = requests.get(url, timeout=10)
     r.raise_for_status()
@@ -1075,6 +1076,7 @@ def _openmeteo_hourly(lat, lon, hours=24):
             'precipitation': h['precipitation'][i],
             'wind_speed': h['wind_speed_10m'][i],
             'cloud_cover': h['cloud_cover'][i],
+            'precipitation_probability': (h.get('precipitation_probability') or [None] * len(h['time']))[i],
         })
     return out
 
@@ -1121,6 +1123,12 @@ def get_24hour_forecast():
             'temperature': temp,
             'black_ice_probability': score['percent'],
             'risk_level': score['level'],
+            'dew_point': hour.get('dew_point'),
+            'humidity': hour.get('humidity'),
+            'wind_speed': hour.get('wind_speed'),
+            'precipitation': hour.get('precipitation'),
+            'precipitation_probability': hour.get('precipitation_probability'),
+            'summary': hour.get('short_forecast'),
         })
 
     result = {'success': True, 'hourly_forecast': hourly_data, 'source': source,
@@ -1129,142 +1137,20 @@ def get_24hour_forecast():
     return jsonify(result)
 
 
-@app.route('/api/historical/yesterday', methods=['GET'])
-def get_yesterday_data():
-    """Get yesterday's weather data for comparison"""
+@app.route('/api/map/grid', methods=['GET'])
+def get_map_grid():
+    """Real temperature and wind on a grid around the user, for the Map tab (Open-Meteo, °F and mph)."""
     lat = request.args.get('lat', type=float)
     lon = request.args.get('lon', type=float)
-    
-    if not lat or not lon:
-        return jsonify({'error': 'Latitude and longitude required'}), 400
-    
+    if lat is None or lon is None:
+        return jsonify({'success': False, 'error': 'Latitude and longitude required'}), 400
     try:
-        # For now, return simulated data
-        # In production, this would query a historical weather database
-        from datetime import timedelta
-        yesterday = datetime.now() - timedelta(days=1)
-        
-        hourly_data = []
-        for i in range(24):
-            hour_time = yesterday + timedelta(hours=i)
-            temp = 30 + (i % 12) - 4  # Slightly different pattern
-            
-            hourly_data.append({
-                'time': hour_time.strftime('%Y-%m-%dT%H:%M:%S'),
-                'temperature': temp,
-                'black_ice_probability': max(0, min(100, 40 + (i % 30) - 15)),
-                'risk_level': 'Medium' if i % 3 == 0 else 'Low'
-            })
-        
-        return jsonify({
-            'success': True,
-            'hourly_data': hourly_data,
-            'location': {'lat': lat, 'lon': lon}
-        })
+        grid = weather_grid.fetch_grid(lat, lon)
     except Exception as e:
-        print(f"Yesterday data error: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        app.logger.warning(f"Map grid unavailable: {e}")
+        return jsonify({'success': False, 'error': 'Temperature and wind map is unavailable right now'}), 503
+    return jsonify({'success': True, **grid})
 
-
-@app.route('/api/historical/6hours', methods=['GET'])
-def get_6hour_history():
-    """Get 6-hour historical data for time-lapse"""
-    lat = request.args.get('lat', type=float)
-    lon = request.args.get('lon', type=float)
-    
-    if not lat or not lon:
-        return jsonify({'error': 'Latitude and longitude required'}), 400
-    
-    try:
-        from datetime import timedelta
-        now = datetime.now()
-        
-        hourly_data = []
-        for i in range(6):
-            hour_time = now - timedelta(hours=6-i)
-            temp = 34 - i  # Cooling trend
-            
-            hourly_data.append({
-                'time': hour_time.strftime('%Y-%m-%dT%H:%M:%S'),
-                'temperature': temp,
-                'black_ice_probability': min(80, 20 + i * 12),
-                'risk_level': 'High' if i > 4 else 'Medium'
-            })
-        
-        return jsonify({
-            'success': True,
-            'hourly_data': hourly_data,
-            'location': {'lat': lat, 'lon': lon}
-        })
-    except Exception as e:
-        print(f"6-hour history error: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/heatmap/<layer_type>', methods=['GET'])
-def get_heatmap_data(layer_type):
-    """Get heatmap data for temperature, precipitation, or wind"""
-    import math
-    import random
-    
-    lat = request.args.get('lat', type=float)
-    lon = request.args.get('lon', type=float)
-    radius = request.args.get('radius', default=50000, type=int)  # meters
-    
-    if not lat or not lon:
-        return jsonify({'error': 'Latitude and longitude required'}), 400
-    
-    try:
-        # Validate layer type
-        valid_types = ['temperature', 'precipitation', 'wind']
-        if layer_type not in valid_types:
-            return jsonify({
-                'success': False,
-                'error': f'Invalid layer type. Must be one of: {valid_types}'
-            }), 400
-        
-        # Generate heatmap grid points
-        heatmap_data = []
-        
-        # Create a grid of points around the location
-        grid_size = 20
-        lat_range = radius / 111000  # Approximate degrees per meter
-        lon_range = radius / (111000 * abs(math.cos(math.radians(lat))))
-        
-        for i in range(grid_size):
-            for j in range(grid_size):
-                point_lat = lat - lat_range/2 + (i / grid_size) * lat_range
-                point_lon = lon - lon_range/2 + (j / grid_size) * lon_range
-                
-                # Generate value based on layer type
-                if layer_type == 'temperature':
-                    value = 0.3 + random.random() * 0.7  # 0-1 normalized
-                elif layer_type == 'precipitation':
-                    value = random.random()
-                elif layer_type == 'wind':
-                    value = random.random()
-                else:
-                    value = 0.5
-                
-                heatmap_data.append({
-                    'lat': point_lat,
-                    'lon': point_lon,
-                    'value': value
-                })
-        
-        print(f"Generated {len(heatmap_data)} heatmap points for {layer_type}")
-        
-        return jsonify({
-            'success': True,
-            'heatmap_data': heatmap_data,
-            'layer_type': layer_type
-        })
-    except Exception as e:
-        print(f"Heatmap error for {layer_type}: {e}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
 
 # ============ WEBSOCKET HANDLERS ============
 

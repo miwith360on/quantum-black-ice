@@ -1,11 +1,16 @@
 // Service Worker for PWA - Offline Support & Caching
-const CACHE_NAME = 'black-ice-v1.12.3';
+const CACHE_NAME = 'black-ice-v1.13.0';
 const API_CACHE_NAME = 'black-ice-api-v1.3';
 
 // Assets to cache immediately
 const STATIC_ASSETS = [
     '/mobile.html',
     '/mobile-styles.css',
+    '/config.js',
+    '/units.js',
+    '/alerts.js',
+    '/forecast.js',
+    '/settings.js',
     '/mobile.js',
     '/manifest.json',
     'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
