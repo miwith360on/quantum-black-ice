@@ -79,7 +79,8 @@ const SettingsTab = (() => {
         <section class="set-section">
             <h3 class="set-title">ℹ️ About</h3>
             <div class="set-about">
-                <strong>Quantum Black Ice Detection</strong><br>
+                <strong>Winter Watch</strong><br>
+                Black ice warnings for drivers in Michigan, the Midwest and beyond.<br>
                 Live weather from NOAA and Open-Meteo, Michigan DOT road sensors, bridges from OpenStreetMap,
                 traffic from TomTom, radar from Iowa Environmental Mesonet and RainViewer.<br>
                 <small>Settings are saved on this device.</small>
