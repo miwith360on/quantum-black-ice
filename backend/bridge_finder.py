@@ -56,6 +56,11 @@ TILE_DEG = 0.1                             # cache blocks of ~11 km x 8 km
 MARGIN_M = 9000                            # each block also covers 9 km around it
 CACHE_PATH = os.getenv('BRIDGE_CACHE_PATH', '/tmp/black_ice_bridge_cache.json')
 MAX_POINTS_PER_BRIDGE = 25
+# When every Overpass server fails, stop asking for a while instead of retrying
+# (and logging four failures) on every request.
+OVERPASS_COOLDOWN_SECONDS = 15 * 60
+# A block whose background refresh failed is not refreshed again for this long.
+REFRESH_RETRY_SECONDS = 60 * 60
 SEED_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'bridges_seed.json')
 FEET_PER_METER = 3.28084
 METERS_PER_MILE = 1609.344
@@ -70,6 +75,8 @@ class BridgeFinder:
         self._cache: Dict[str, list] = self._load_disk_cache()
         self._seed_bbox, self._seed = self._load_seed(seed_path)
         self._refreshing = set()
+        self._refresh_failed_at: Dict[str, float] = {}
+        self._overpass_down_until = 0.0
 
     # ---------- public ----------
 
@@ -151,9 +158,13 @@ class BridgeFinder:
         with self._lock:
             if key in self._refreshing:
                 return
+            failed_at = self._refresh_failed_at.get(key)
+            if failed_at is not None and time.time() - failed_at < REFRESH_RETRY_SECONDS:
+                return  # the saved list is still being used; try again later
             self._refreshing.add(key)
 
         def work():
+            ok = False
             try:
                 data = self._query_overpass_bbox(self._tile_bbox(key))
                 if data is not None:
@@ -161,11 +172,16 @@ class BridgeFinder:
                     with self._lock:
                         self._cache[key] = [time.time(), bridges]
                     self._save_disk_cache()
+                    ok = True
             except Exception as e:
                 logger.warning(f"Background bridge refresh failed: {e}")
             finally:
                 with self._lock:
                     self._refreshing.discard(key)
+                    if ok:
+                        self._refresh_failed_at.pop(key, None)
+                    else:
+                        self._refresh_failed_at[key] = time.time()
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -224,16 +240,41 @@ class BridgeFinder:
         """
 
     def _query_overpass_bbox(self, bbox, timeout: int = 20) -> Optional[Dict]:
+        if time.time() < self._overpass_down_until:
+            return None  # every server failed a moment ago; don't pile on
         query = self._build_query(bbox, server_timeout=max(25, timeout - 5))
+        problems = []
         for url in OVERPASS_URLS:
+            host = url.split('/')[2]
             try:
                 resp = self.session.post(url, data={'data': query}, timeout=timeout,
                                          headers={'User-Agent': 'QuantumBlackIce/1.0'})
-                if resp.status_code == 200:
-                    return resp.json()
-                logger.warning(f"Overpass {url} returned {resp.status_code}")
-            except Exception as e:
-                logger.warning(f"Overpass {url} failed: {e}")
+            except requests.Timeout:
+                problems.append(f"{host} timed out")
+                continue
+            except requests.RequestException as e:
+                problems.append(f"{host} {type(e).__name__}")
+                continue
+            if resp.status_code != 200:
+                problems.append(f"{host} HTTP {resp.status_code}")
+                continue
+            try:
+                data = resp.json()
+            except ValueError:
+                # Busy servers answer 200 with an HTML or XML error page instead of JSON
+                ctype = (resp.headers.get('Content-Type') or 'unknown').split(';')[0]
+                problems.append(f"{host} sent {ctype}, not JSON")
+                continue
+            if not isinstance(data, dict) or 'elements' not in data:
+                problems.append(f"{host} sent no bridge data")
+                continue
+            if problems:
+                logger.info(f"Overpass answered from {host} after: {'; '.join(problems)}")
+            return data
+
+        self._overpass_down_until = time.time() + OVERPASS_COOLDOWN_SECONDS
+        logger.warning(f"Bridge lookup: all Overpass servers failed ({'; '.join(problems)}). "
+                       f"Using saved bridges; next try in {OVERPASS_COOLDOWN_SECONDS // 60} min")
         return None
 
     # ---------- parsing ----------

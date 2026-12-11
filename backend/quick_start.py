@@ -13,7 +13,7 @@ import os
 import time
 import requests
 from dotenv import load_dotenv
-from logging_config import setup_logging, log_api_request, log_prediction, log_error
+from logging_config import configure_root_logging, setup_logging, log_api_request, log_prediction, log_error
 
 from quantum_predictor import QuantumBlackIcePredictor
 from advanced_weather_calculator import AdvancedWeatherCalculator
@@ -38,7 +38,9 @@ from ice_risk_inputs import RiskInputError, observed_timestamp, read_number, sco
 
 load_dotenv()
 
-# Initialize structured logging
+# Initialize structured logging. The imports above may have pointed the root
+# logger at stderr (logging.basicConfig), so reset it after them.
+configure_root_logging()
 logger = setup_logging('quick_start')
 
 # Setup Flask with frontend files

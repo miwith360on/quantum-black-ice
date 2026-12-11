@@ -3,6 +3,7 @@ Centralized Logging Configuration for Quantum Black Ice System
 Structured JSON logging with Sentry integration for production monitoring
 """
 
+import json
 import logging
 import os
 import sys
@@ -32,6 +33,53 @@ if SENTRY_DSN:
     )
 
 
+def railway_level(levelno):
+    """Railway reads a JSON log line's level as one of debug, info, warn or error."""
+    if levelno >= logging.ERROR:
+        return 'error'
+    if levelno >= logging.WARNING:
+        return 'warn'
+    if levelno >= logging.INFO:
+        return 'info'
+    return 'debug'
+
+
+class RailwayLineFormatter(logging.Formatter):
+    """One JSON object per line, so Railway shows each line at its real level."""
+
+    def format(self, record):
+        entry = {
+            'message': record.getMessage(),
+            'level': railway_level(record.levelno),
+            'logger': record.name,
+        }
+        if record.exc_info:
+            entry['exception'] = self.formatException(record.exc_info)
+        return json.dumps(entry, default=str, ensure_ascii=False)
+
+
+def configure_root_logging(level=logging.INFO):
+    """
+    Send every module's log lines to stdout with their real level.
+
+    Several modules call logging.basicConfig(), which writes to stderr, and
+    Railway marks everything on stderr as an error. That made routine INFO
+    lines look like errors in the logs and alerts.
+    """
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+    handler = logging.StreamHandler(sys.stdout)
+    if os.getenv('RAILWAY_ENVIRONMENT') is not None:
+        handler.setFormatter(RailwayLineFormatter())
+    else:
+        handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(name)s: %(message)s',
+                                               datefmt='%Y-%m-%d %H:%M:%S'))
+    root.addHandler(handler)
+    root.setLevel(level)
+    return root
+
+
 class CustomJsonFormatter(jsonlogger.JsonFormatter):
     """Custom JSON formatter with additional context"""
     
@@ -41,8 +89,8 @@ class CustomJsonFormatter(jsonlogger.JsonFormatter):
         # Add timestamp
         log_record['timestamp'] = datetime.utcnow().isoformat()
         
-        # Add log level
-        log_record['level'] = record.levelname
+        # Add log level in the form Railway understands (debug/info/warn/error)
+        log_record['level'] = railway_level(record.levelno)
         
         # Add service context
         log_record['service'] = 'quantum-black-ice'
@@ -76,8 +124,10 @@ def setup_logging(name=None, level=None):
     logger = logging.getLogger(name)
     logger.setLevel(level)
     
-    # Remove existing handlers
+    # Remove existing handlers, and don't also pass lines up to the root
+    # logger, which would print each one a second time
     logger.handlers = []
+    logger.propagate = False
     
     # Create console handler
     handler = logging.StreamHandler(sys.stdout)
