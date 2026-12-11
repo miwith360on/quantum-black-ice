@@ -81,9 +81,29 @@ const SettingsTab = (() => {
             <div class="set-about">
                 <strong>Winter Watch</strong><br>
                 Black ice warnings for drivers in Michigan, the Midwest and beyond.<br>
-                Live weather from NOAA and Open-Meteo, Michigan DOT road sensors, bridges from OpenStreetMap,
-                traffic from TomTom, radar from Iowa Environmental Mesonet and RainViewer.<br>
                 <small>Settings are saved on this device.</small>
+            </div>
+            <div class="set-credits">
+                <h4>Where the data comes from</h4>
+                <ul>
+                    <li><strong>National Weather Service (NOAA):</strong> forecasts, weather alerts and rain or snow type</li>
+                    <li><strong>Open-Meteo:</strong> hourly forecast, current conditions and the temperature map. <a href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo.com</a> (CC BY 4.0)</li>
+                    <li><strong>OpenWeather:</strong> current conditions, when available</li>
+                    <li><strong>Michigan DOT road sensors:</strong> pavement temperatures, shared through the Iowa Environmental Mesonet</li>
+                    <li><strong>Synoptic Data (MesoWest):</strong> road sensors outside Michigan</li>
+                    <li><strong>Iowa Environmental Mesonet:</strong> NEXRAD radar from the National Weather Service</li>
+                    <li><strong>RainViewer:</strong> radar</li>
+                    <li><strong>TomTom:</strong> traffic, crashes and road hazards</li>
+                    <li><strong>OpenStreetMap:</strong> bridges and overpasses (through Overpass) and address search (through Nominatim). <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></li>
+                    <li><strong>Map tiles:</strong> OpenStreetMap and CARTO; satellite imagery from Esri, Maxar and Earthstar Geographics</li>
+                </ul>
+                <h4>Built with</h4>
+                <ul>
+                    <li><strong>Railway:</strong> hosts the app</li>
+                    <li><strong>Leaflet:</strong> the map</li>
+                    <li><strong>Socket.IO:</strong> live updates</li>
+                    <li><strong>Google Fonts:</strong> the Inter typeface</li>
+                </ul>
             </div>
             <button type="button" class="btn-secondary" id="settings-reset">Reset all settings</button>
         </section>`;

@@ -2899,6 +2899,12 @@ body.map-open .bottom-safe-area { display: none; }
 .set-quick { display: flex; gap: 8px; flex-wrap: wrap; padding: 6px 0 4px; }
 .set-about { font-size: 13px; color: var(--text-secondary); line-height: 1.5; padding: 4px 0 12px; }
 .set-about strong { color: var(--text-primary); }
+.set-credits { font-size: 12px; color: var(--text-secondary); line-height: 1.5; padding: 0 0 12px; }
+.set-credits h4 { font-size: 13px; color: var(--text-primary); margin: 8px 0 4px; font-weight: 600; }
+.set-credits ul { list-style: none; margin: 0; padding: 0; }
+.set-credits li { padding: 3px 0; }
+.set-credits strong { color: var(--text-primary); font-weight: 600; }
+.set-credits a { color: var(--accent); text-decoration: underline; }
 
 .seg { display: inline-flex; background: var(--bg-tertiary); border-radius: 10px; padding: 3px; gap: 2px; }
 .seg-btn {
