@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const code = readFileSync(new URL('../frontend/mobile.js', import.meta.url), 'utf8');
 const unitsCode = readFileSync(new URL('../frontend/units.js', import.meta.url), 'utf8');
 const start = code.indexOf('// Only the newest location request');
-const end = code.indexOf('// Get Quantum prediction', start);
+const end = code.indexOf('// Update UI functions', start);
 assert.ok(start >= 0 && end > start);
 
 function harness(fetch) {
@@ -18,7 +18,7 @@ function harness(fetch) {
     const context = vm.createContext({
         AbortController, fetch, document, console: { error() {} }, setTimeout: () => 1, clearTimeout() {},
         API_BASE: '', currentLocation: { lat: 42.6, lng: -83.14 },
-        getAdvancedPredictions() {}, getAccuracyUpgrades() {}, getQuantumPrediction() {},
+        getAdvancedPredictions() {}, getAccuracyUpgrades() {},
         updateWeatherDisplay() {},
         updatePredictionDisplay(data) { document.getElementById('risk-percentage').textContent = `${data.risk_percent}%`; },
         DriverAlerts: { update() {}, rerender() {} }, refreshOutlook() {},

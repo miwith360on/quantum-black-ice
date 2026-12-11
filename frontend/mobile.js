@@ -1,5 +1,5 @@
 // Mobile PWA - Main JavaScript
-// Quantum Black Ice Detection System - Mobile Version
+// Winter Watch (Black Ice) - Mobile Version
 
 // Configuration with overrides
 const __params = new URLSearchParams(window.location.search);
@@ -723,29 +723,10 @@ async function getPrediction(weatherData, requestId, pavement = null) {
                 clearCurrentRisk('This weather observation expired. Risk cannot be verified.');
             }
         }, Math.max(0, Math.min(weatherExpiry, pavementExpiry) - Date.now()));
-        getQuantumPrediction(weatherData);
     } catch (error) {
         if (requestId !== currentRiskRequest) return;
         console.error('Prediction failed:', error);
         clearCurrentRisk('There is not enough current weather or pavement data to estimate ice risk.');
-    }
-}
-
-// Get Quantum prediction
-async function getQuantumPrediction(weatherData) {
-    try {
-        const response = await fetch(`${API_BASE}/api/quantum/predict`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ weather_data: weatherData })
-        });
-        const data = await response.json();
-        
-        if (data.success && data.quantum_prediction) {
-            updateQuantumDisplay(data.quantum_prediction);
-        }
-    } catch (error) {
-        console.error('Quantum prediction failed:', error);
     }
 }
 
@@ -880,90 +861,6 @@ function updatePredictionDisplay(data) {
     if (typeof displayFeedbackButtons === 'function') {
         displayFeedbackButtons(data);
     }
-}
-
-function updateQuantumDisplay(quantumData) {
-    const quantumSection = document.getElementById('quantum-section');
-    
-    if (!quantumSection) {
-        // Create quantum section if it doesn't exist
-        const aiSection = document.querySelector('.ai-prediction');
-        const quantumHTML = `
-            <div id="quantum-section" class="quantum-prediction">
-                <div class="section-header">
-                    <h3>⚛️ Quantum Analysis</h3>
-                    <div class="quantum-badge">5-Qubit Circuit</div>
-                </div>
-                <div class="quantum-metrics">
-                    <div class="quantum-metric">
-                        <div class="metric-label">Quantum Probability</div>
-                        <div class="metric-value" id="quantum-probability">--</div>
-                    </div>
-                    <div class="quantum-metric">
-                        <div class="metric-label">Entropy</div>
-                        <div class="metric-value" id="quantum-entropy">--</div>
-                    </div>
-                    <div class="quantum-metric">
-                        <div class="metric-label">Confidence</div>
-                        <div class="metric-value" id="quantum-confidence">--</div>
-                    </div>
-                </div>
-                <div class="qubit-states">
-                    <div class="qubit-state" id="qubit-temp">
-                        <span class="qubit-icon">Q0</span>
-                        <span class="qubit-label">Temp</span>
-                    </div>
-                    <div class="qubit-state" id="qubit-humidity">
-                        <span class="qubit-icon">Q1</span>
-                        <span class="qubit-label">Humidity</span>
-                    </div>
-                    <div class="qubit-state" id="qubit-wind">
-                        <span class="qubit-icon">Q2</span>
-                        <span class="qubit-label">Wind</span>
-                    </div>
-                    <div class="qubit-state" id="qubit-precip">
-                        <span class="qubit-icon">Q3</span>
-                        <span class="qubit-label">Precip</span>
-                    </div>
-                    <div class="qubit-state" id="qubit-time">
-                        <span class="qubit-icon">Q4</span>
-                        <span class="qubit-label">Time</span>
-                    </div>
-                </div>
-            </div>
-        `;
-        aiSection.insertAdjacentHTML('afterend', quantumHTML);
-    }
-    
-    // Update quantum metrics
-    const probability = (quantumData.probability * 100).toFixed(1);
-    const entropy = quantumData.entropy.toFixed(3);
-    const confidence = (quantumData.confidence * 100).toFixed(1);
-    
-    document.getElementById('quantum-probability').textContent = `${probability}%`;
-    document.getElementById('quantum-entropy').textContent = entropy;
-    document.getElementById('quantum-confidence').textContent = `${confidence}%`;
-    
-    // Update qubit state colors based on risk factors
-    const qubits = ['temp', 'humidity', 'wind', 'precip', 'time'];
-    const riskFactors = quantumData.quantum_metrics?.risk_factors || {};
-    
-    qubits.forEach((qubit, index) => {
-        const qubitEl = document.getElementById(`qubit-${qubit}`);
-        if (qubitEl) {
-            const riskKey = Object.keys(riskFactors)[index];
-            const riskValue = riskFactors[riskKey] || 0;
-            
-            // Color based on risk level
-            if (riskValue < 0.3) {
-                qubitEl.style.background = 'linear-gradient(135deg, #34C759, #30D158)';
-            } else if (riskValue < 0.6) {
-                qubitEl.style.background = 'linear-gradient(135deg, #FF9500, #FFB340)';
-            } else {
-                qubitEl.style.background = 'linear-gradient(135deg, #FF3B30, #FF6961)';
-            }
-        }
-    });
 }
 
 function updateMLStatus(data) {

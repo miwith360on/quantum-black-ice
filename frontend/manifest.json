@@ -1,7 +1,7 @@
 {
   "name": "Black Ice Alert",
   "short_name": "Black Ice",
-  "description": "Quantum Black Ice Detection System - AI-powered road safety alerts",
+  "description": "Black ice warnings for drivers in Michigan, the Midwest and beyond",
   "start_url": "/mobile.html",
   "display": "standalone",
   "background_color": "#000000",
