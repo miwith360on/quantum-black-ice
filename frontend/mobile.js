@@ -605,6 +605,26 @@ const MAX_WEATHER_AGE_MS = 90 * 60 * 1000;
 const MAX_WEATHER_FUTURE_MS = 5 * 60 * 1000;
 const MAX_PAVEMENT_AGE_MS = 60 * 60 * 1000;
 
+// One label scale for every Home card, the same thresholds as the server's score
+const RISK_BANDS = [
+    { below: 10, label: 'Very low', cls: 'low', color: '#10b981' },
+    { below: 30, label: 'Low', cls: 'low', color: '#10b981' },
+    { below: 55, label: 'Moderate', cls: 'medium', color: '#eab308' },
+    { below: 80, label: 'High', cls: 'high', color: '#f97316' },
+    { below: Infinity, label: 'Very high', cls: 'high', color: '#dc2626' },
+];
+
+function riskBand(percent) {
+    return Number.isFinite(percent) ? RISK_BANDS.find(b => percent < b.below) : null;
+}
+
+// The current risk result that every Home card reads from (null while unknown)
+let sharedRisk = null;
+function setSharedRisk(data) {
+    sharedRisk = data;
+    if (typeof renderSharedRiskCards === 'function') renderSharedRiskCards();
+}
+
 function pavementObservationTime(value, now = Date.now()) {
     const timestamp = Date.parse(value);
     return Number.isFinite(timestamp) && now - timestamp < MAX_PAVEMENT_AGE_MS
@@ -621,6 +641,7 @@ function riskObservationTime(value, now = Date.now()) {
 
 function clearCurrentRisk(message, loading = false) {
     clearTimeout(riskExpiryTimer);
+    setSharedRisk(null);
     DriverAlerts.update('current', null);
     document.getElementById('risk-circle').className = 'risk-circle';
     document.getElementById('risk-percentage').textContent = '--';
@@ -671,7 +692,6 @@ async function fetchWeatherData() {
         updateWeatherDisplay(data);
         const pavement = fetchPavementReading(lat, lng);
         void getPrediction(data, requestId, pavement);
-        getAdvancedPredictions(data);
         getAccuracyUpgrades(data, pavement, requestId);
     } catch (error) {
         if (requestId !== currentRiskRequest) return;
@@ -798,8 +818,9 @@ function updatePredictionDisplay(data) {
     else riskValue = riskMap[riskLevel] ?? 0;
     riskValue = Math.max(0, Math.min(100, riskValue));
 
-    // Friendly label: "low_risk" -> "Low risk"
-    const prettyLevel = String(riskLevel).replace(/_/g, ' ').toLowerCase().replace(/^\w/, c => c.toUpperCase());
+    // Same label scale as every other Home card
+    const band = riskBand(riskValue);
+    const prettyLevel = band.label;
 
     const pavementSource = document.getElementById('risk-pavement-source');
     if (pavementSource) {
@@ -811,18 +832,16 @@ function updatePredictionDisplay(data) {
     }
 
     riskPercentage.textContent = `${riskValue}%`;
-    riskLabel.textContent = /risk$/i.test(prettyLevel) ? prettyLevel : `${prettyLevel} risk`;
+    riskLabel.textContent = `${prettyLevel} risk`;
     
     // Update circle color
     riskCircle.className = 'risk-circle';
-    if (riskValue < 30) riskCircle.classList.add('low');
-    else if (riskValue < 60) riskCircle.classList.add('medium');
-    else riskCircle.classList.add('high');
+    riskCircle.classList.add(band.cls);
 
     if (riskActionText) {
         if (riskValue < 30) {
             riskActionText.textContent = 'Estimated risk is low, not an all-clear. Watch for ice on bridges and shaded roads.';
-        } else if (riskValue < 60) {
+        } else if (riskValue < 55) {
             riskActionText.textContent = 'Use extra caution on bridges, ramps, and untreated roads. Allow more stopping distance and reduce speed.';
         } else if (riskValue < 80) {
             riskActionText.textContent = 'Black ice risk is elevated. Avoid unnecessary travel and treat overpasses and cold corners as hazardous.';
@@ -851,6 +870,7 @@ function updatePredictionDisplay(data) {
     }
     
     predictionResult.textContent = resultText;
+    setSharedRisk({ ...data, risk_percent: riskValue });
     
     // Display data freshness indicators (if available)
     if (data.data_freshness && typeof displayDataFreshness === 'function') {
@@ -894,137 +914,6 @@ function showAlert(message, severity = 'info') {
     setTimeout(() => {
         banner.style.display = 'none';
     }, 5000);
-}
-
-// ============ ADVANCED PREDICTIONS ============
-
-// Get all advanced predictions in one call
-async function getAdvancedPredictions(weatherData) {
-    try {
-        // Try the combined endpoint first
-        const response = await fetch(`${API_BASE}/api/advanced/predict`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                weather_data: { ...weatherData, local_time: localIsoTime() },
-                lat: currentLocation.lat,
-                lon: currentLocation.lng
-            })
-        });
-        
-        if (response.ok) {
-            const data = await response.json();
-            console.log('✅ Advanced predictions received:', data);
-            
-            if (data.success) {
-                updateBIFIDisplay(data.predictions.bifi);
-                if (data.predictions.mesh) {
-                    updateMeshDisplay(data.predictions.mesh);
-                }
-                
-                // Initialize IoT sensors if not already done
-                if (!window.sensorsInitialized && currentLocation.lat) {
-                    initializeMeshNetwork();
-                }
-                return; // Success, exit early
-            }
-        }
-    } catch (error) {
-        console.error('❌ Advanced predictions error:', error);
-    }
-    
-    // Fallback: Call endpoints individually
-    console.log('⚠️ Using fallback individual endpoints');
-    await getBIFIPrediction(weatherData);
-    if (!window.sensorsInitialized && currentLocation.lat) {
-        initializeMeshNetwork();
-    }
-}
-
-// Fallback: Get BIFI individually
-async function getBIFIPrediction(weatherData, retryCount = 0) {
-    const maxRetries = 2;
-    
-    try {
-        const response = await fetch(`${API_BASE}/api/bifi/calculate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ weather_data: { ...weatherData, local_time: localIsoTime() } }),
-        });
-        
-        if (!response.ok) {
-            const errorText = await response.text().catch(() => 'Unknown error');
-            throw new Error(`BIFI HTTP ${response.status}: ${errorText}`);
-        }
-        
-        const data = await response.json();
-        if (data.success && data.bifi) {
-            // Add interpretation to bifi object
-            data.bifi.interpretation = data.interpretation;
-            updateBIFIDisplay(data.bifi);
-            clearBIFIError();
-        } else {
-            console.warn('⚠️ BIFI missing data:', Object.keys(data));
-            showBIFIFallback('Incomplete data received');
-        }
-    } catch (error) {
-        console.error('❌ BIFI prediction failed:', error);
-        
-        // Retry logic for network errors
-        if (retryCount < maxRetries && (error.name === 'TypeError' || error.message.includes('fetch'))) {
-            console.log(`🔄 Retrying BIFI calculation (${retryCount + 1}/${maxRetries})...`);
-            await new Promise(resolve => setTimeout(resolve, 1000 * (retryCount + 1))); // Exponential backoff
-            return getBIFIPrediction(weatherData, retryCount + 1);
-        }
-        
-        // Show fallback UI after retries exhausted
-        showBIFIFallback(error.message);
-    }
-}
-
-// Show BIFI fallback UI when calculation fails
-function showBIFIFallback(errorMessage) {
-    const bifiCard = document.querySelector('.bifi-card');
-    const scoreEl = document.getElementById('bifi-score');
-    const levelEl = document.getElementById('bifi-level');
-    const interpretEl = document.getElementById('bifi-interpretation');
-    
-    if (bifiCard) {
-        bifiCard.className = 'card bifi-card bifi-moderate';
-    }
-    
-    // Calculate simple fallback score
-    const temp = currentLocation.weather?.temperature || 32;
-    const humidity = currentLocation.weather?.humidity || 70;
-    
-    let score = 0;
-    if (temp < 28) score += 40;
-    else if (temp < 32) score += 35;
-    else if (temp < 35) score += 25;
-    else if (temp < 40) score += 15;
-    
-    if (humidity > 80) score += 30;
-    else if (humidity > 70) score += 20;
-    else if (humidity > 60) score += 10;
-    
-    score = Math.min(score, 100);
-    
-    if (scoreEl) scoreEl.textContent = Math.round(score);
-    if (levelEl) {
-        const level = score > 60 ? 'HIGH' : score > 40 ? 'MODERATE' : 'LOW';
-        levelEl.textContent = level + ' (Est.)';
-        levelEl.style.color = score > 60 ? '#FF4500' : score > 40 ? '#FFD700' : '#32CD32';
-    }
-    if (interpretEl) {
-        interpretEl.textContent = '⚠️ Using estimated values - Full calculation unavailable';
-    }
-    
-    console.warn('⚠️ Using fallback BIFI estimation:', errorMessage);
-}
-
-// Clear BIFI error state
-function clearBIFIError() {
-    // Error state cleared - normal display active
 }
 
 // Fallback: Get QFPM individually
@@ -1129,54 +1018,59 @@ function clearQFPMError() {
     }
 }
 
-// Update BIFI display
-function updateBIFIDisplay(bifiData) {
-    if (!bifiData) return;
-    rememberRender(updateBIFIDisplay, arguments);
-    
-    const score = bifiData.bifi_score;
-    const level = bifiData.risk_level;
-    const interpretation = bifiData.interpretation;
-    const components = bifiData.components;
-    
-    // Update score circle
-    document.getElementById('bifi-score').textContent = Math.round(score);
-    document.getElementById('bifi-level').textContent = level;
-    document.getElementById('bifi-level').style.color = bifiData.risk_color;
-    
-    // Add risk level class
-    const bifiCard = document.querySelector('.bifi-card');
-    bifiCard.className = 'card bifi-card bifi-' + level.toLowerCase();
-    
-    // Update interpretation
-    document.getElementById('bifi-interpretation').textContent = convertUnitsInText(interpretation);
-    
-    // Update component bars
-    updateComponentBar('temp', components.temperature);
-    updateComponentBar('humidity', components.humidity);
-    updateComponentBar('dewpoint', components.dew_point);
-    updateComponentBar('wind', components.wind);
-    
-    console.log(`📊 BIFI: ${score}/100 (${level})`);
+// Home cards that show a risk level read the one shared score
+function renderSharedRiskCards() {
+    renderRiskBreakdown(sharedRisk);
+    renderPrecipRiskBadge(sharedRisk);
 }
 
-function updateComponentBar(name, value) {
-    const bar = document.getElementById(`bifi-${name}-bar`);
-    const val = document.getElementById(`bifi-${name}-val`);
-    
-    if (bar && val) {
-        bar.style.width = value + '%';
-        val.textContent = Math.round(value);
-        
-        // Color based on value
-        if (value > 70) {
-            bar.style.background = 'linear-gradient(90deg, #FF4500, #8B0000)';
-        } else if (value > 40) {
-            bar.style.background = 'linear-gradient(90deg, #FFD700, #FF4500)';
-        } else {
-            bar.style.background = 'linear-gradient(90deg, #32CD32, #9ACD32)';
-        }
+function setBreakdownBar(name, value) {
+    const bar = document.getElementById(`breakdown-${name}-bar`);
+    const val = document.getElementById(`breakdown-${name}-val`);
+    if (!bar || !val) return;
+    const ok = Number.isFinite(value);
+    bar.style.width = ok ? `${value}%` : '0%';
+    bar.style.background = ok ? riskBand(value).color : 'transparent';
+    val.textContent = ok ? Math.round(value) : '--';
+}
+
+function renderRiskBreakdown(risk) {
+    const summaryEl = document.getElementById('breakdown-summary');
+    const noteEl = document.getElementById('breakdown-note');
+    if (!summaryEl) return;
+    const f = risk?.factors || {};
+    if (!risk || !Number.isFinite(f.cold_score) || !Number.isFinite(f.moisture_score)) {
+        summaryEl.textContent = risk ? 'Breakdown unavailable for this reading.' : 'Waiting for the current risk...';
+        setBreakdownBar('cold', NaN);
+        setBreakdownBar('moisture', NaN);
+        if (noteEl) noteEl.textContent = '';
+        return;
     }
+    const band = riskBand(risk.risk_percent);
+    const road = Number.isFinite(f.road_temp_f) ? fmtTemp(f.road_temp_f) : 'unknown';
+    const wet = f.precipitation_reported ? 'precipitation is falling'
+        : f.dew_point_spread_f <= 3 ? 'the air is near saturation' : 'the air is fairly dry';
+    summaryEl.textContent = `${risk.risk_percent}% ${band.label.toLowerCase()} risk: pavement about ${road} and ${wet}.`;
+    setBreakdownBar('cold', f.cold_score);
+    setBreakdownBar('moisture', f.moisture_score);
+    if (noteEl) noteEl.textContent = 'The risk is pavement cold times moisture. Both need to be high for black ice.';
+}
+
+const PRECIP_NOTES = {
+    freezing_rain: 'Freezing rain glazes roads with ice as it lands.',
+    sleet: 'Sleet can pile up and freeze on the road.',
+    rain: 'Rain on cold pavement can freeze into black ice.',
+    snow: 'Snow can pack down, or melt and refreeze into ice.',
+    none: 'No precipitation falling right now.',
+};
+
+function renderPrecipRiskBadge(risk) {
+    const badgeEl = document.getElementById('precip-risk-badge');
+    const levelEl = document.getElementById('precip-risk-level');
+    if (!badgeEl || !levelEl) return;
+    const band = risk ? riskBand(risk.risk_percent) : null;
+    levelEl.textContent = band ? `${band.label} risk` : '--';
+    badgeEl.style.background = band ? band.color : '#6b7280';
 }
 
 // Update QFPM forecast display
@@ -1200,9 +1094,11 @@ function updateQFPMDisplay(qfpmData) {
     updateForecastItem('60', probs['60_min']);
     updateForecastItem('90', probs['90_min']);
     
-    // Update alert message
+    // Update alert message, colored on the same scale as the main risk
+    const topBand = riskBand(Math.max(probs['30_min'], probs['60_min'], probs['90_min']));
+    const color = topBand ? topBand.color : '#667eea';
     document.getElementById('qfpm-alert').textContent = convertUnitsInText(summary.alert_message) || '❄️ Short-term freeze watch updated';
-    document.getElementById('qfpm-alert').style.borderColor = summary.color || '#667eea';
+    document.getElementById('qfpm-alert').style.borderColor = color;
     
     // Highlight peak risk time
     const peakTime = summary.peak_risk_time;
@@ -1210,8 +1106,8 @@ function updateQFPMDisplay(qfpmData) {
         item.style.borderLeftColor = 'transparent';
     });
     const peakEl = document.getElementById(`forecast-${peakTime}`);
-    if (peakEl) {
-        peakEl.style.borderLeftColor = summary.color || '#667eea';
+    if (peakEl && summary.trend !== 'steady') {
+        peakEl.style.borderLeftColor = color;
     }
     
     console.log(`⚛️ QFPM: Peak risk at ${peakTime} (${summary.risk_level})`);
@@ -1224,35 +1120,9 @@ function updateForecastItem(timeKey, probability) {
     if (probEl && barEl) {
         probEl.textContent = probability + '%';
         barEl.style.width = probability + '%';
-        
-        // Color based on probability
-        if (probability > 70) {
-            barEl.style.background = 'linear-gradient(90deg, #8B0000, #FF0000)';
-        } else if (probability > 40) {
-            barEl.style.background = 'linear-gradient(90deg, #FFD700, #FF4500)';
-        } else {
-            barEl.style.background = 'linear-gradient(90deg, #667eea, #764ba2)';
-        }
+        const band = riskBand(probability);
+        barEl.style.background = band ? band.color : '#667eea';
     }
-}
-
-// Update IoT mesh network display
-function updateMeshDisplay(meshData) {
-    if (!meshData) return;
-    
-    document.getElementById('mesh-sensor-count').textContent = meshData.nearby_sensors || 0;
-    document.getElementById('mesh-confidence').textContent = meshData.confidence || 'LOW';
-    document.getElementById('mesh-freeze-alerts').textContent = meshData.freeze_alerts?.length || 0;
-    // Demo data: keep it calm so it never reads like a real alert
-    const msgEl = document.getElementById('mesh-message');
-    msgEl.textContent = `Demo: ${meshData.nearby_sensors || 0} simulated sensors. See the cards above for real conditions.`;
-    msgEl.style.opacity = '0.8';
-
-    // Neutral colors for demo numbers
-    const confidenceEl = document.getElementById('mesh-confidence');
-    confidenceEl.style.color = 'var(--text-primary)';
-    
-    console.log(`🌐 Mesh: ${meshData.nearby_sensors} sensors, ${meshData.confidence} confidence`);
 }
 
 // ==================== NEW ACCURACY UPGRADES ====================
@@ -1381,6 +1251,8 @@ async function getOvernightPrediction(weatherData, requestId = currentRiskReques
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 current_temp_f: weatherData.temperature,
+                lat: currentLocation.lat,
+                lon: currentLocation.lng,
                 dew_point_f: weatherData.dew_point,
                 wind_speed_mph: weatherData.wind_speed,
                 cloud_cover_percent: weatherData.cloud_cover ?? weatherData.clouds ?? 0,
@@ -1683,67 +1555,51 @@ function updateOvernightDisplay(overnightData) {
     const countdownEl = document.getElementById('freeze-countdown');
     const minTempEl = document.getElementById('overnight-min-temp');
     const coolingRateEl = document.getElementById('cooling-rate');
-    const riskBadgeEl = document.getElementById('overnight-risk-badge');
-    const riskLevelEl = document.getElementById('overnight-risk-level');
     const messageEl = document.getElementById('overnight-message');
-    
-    const setRiskColor = (level) => {
-        riskBadgeEl.style.background = level === 'CRITICAL' ? '#dc2626' : level === 'HIGH' ? '#f59e0b'
-            : level === 'MODERATE' ? '#eab308' : '#10b981';
+    // Words get a normal headline size; only a clock time is shown large
+    const setHeadline = (text, isTime = false) => {
+        freezeTimeEl.textContent = text;
+        freezeTimeEl.classList?.toggle('is-text', !isTime);
     };
 
+    minTempEl.textContent = fmtTemp(NaN);
+    coolingRateEl.textContent = '--';
+
     if (overnightData.unavailable) {
-        freezeTimeEl.textContent = 'Unavailable';
+        setHeadline('Unavailable');
         countdownEl.textContent = '';
-        minTempEl.textContent = fmtTemp(NaN);
-        coolingRateEl.textContent = `${fmtTempDelta(NaN)}/hr`;
-        riskLevelEl.textContent = 'Unavailable';
-        riskBadgeEl.style.background = '#6b7280';
         messageEl.textContent = 'No current overnight estimate. This is not an all-clear.';
         return;
     }
     if (overnightData.already_below_freezing) {
         // It's already freezing: no future freeze time to show
-        freezeTimeEl.textContent = 'Air near or below freezing';
+        setHeadline('Below freezing now');
         countdownEl.textContent = `Air: ${fmtTemp(overnightData.current_temp_f)}`;
-        const level = (overnightData.risk_level || 'MODERATE').toUpperCase();
-        riskLevelEl.textContent = level;
-        setRiskColor(level);
         messageEl.textContent = 'Air is at or below freezing. This does not confirm ice or dry pavement.';
     } else if (overnightData.will_freeze_tonight && overnightData.freeze_time) {
-        freezeTimeEl.textContent = fmtTime(overnightData.freeze_time);
+        setHeadline(fmtTime(overnightData.freeze_time), true);
         countdownEl.textContent = overnightData.hours_until_freeze != null
             ? `in about ${overnightData.hours_until_freeze.toFixed(1)} hours` : 'tonight';
-        
-        // Risk level styling
-        const riskLevel = (overnightData.risk_level || 'Unknown').toUpperCase();
-        riskLevelEl.textContent = riskLevel;
-        
-        if (riskLevel === 'CRITICAL') {
-            riskBadgeEl.style.background = '#dc2626';
-        } else if (riskLevel === 'HIGH') {
-            riskBadgeEl.style.background = '#f59e0b';
-        } else if (riskLevel === 'MODERATE') {
-            riskBadgeEl.style.background = '#eab308';
-        } else {
-            riskBadgeEl.style.background = '#10b981';
-        }
-        
         messageEl.textContent = Number.isFinite(overnightData.hours_until_freeze)
             ? `Possible freezing in about ${overnightData.hours_until_freeze.toFixed(1)} hours. Timing is estimated.`
             : 'Possible freezing overnight. Timing is estimated.';
     } else {
-        freezeTimeEl.textContent = 'No freeze indicated';
-        countdownEl.textContent = 'by this model';
-        riskLevelEl.textContent = 'LOW';
-        riskBadgeEl.style.background = '#10b981';
-        messageEl.textContent = 'No freeze indicated by this model. This is not an all-clear for every road.';
+        setHeadline('No freeze indicated');
+        countdownEl.textContent = overnightData.trend_source === 'forecast' ? 'by the forecast' : 'by this model';
+        messageEl.textContent = 'No freeze indicated before sunrise. This is not an all-clear for every road.';
     }
     
     if (overnightData.minimum_temp_f != null) minTempEl.textContent = fmtTemp(overnightData.minimum_temp_f);
-    if (overnightData.cooling_rate_per_hour != null) coolingRateEl.textContent = `${fmtTempDelta(overnightData.cooling_rate_per_hour, 1)}/hr`;
+    coolingRateEl.textContent = fmtCoolingRate(overnightData.cooling_rate_per_hour);
     
     console.log('🌙 Overnight prediction updated:', overnightData.freeze_time);
+}
+
+// Positive means getting colder, from the same forecast as the freeze watch
+function fmtCoolingRate(rate) {
+    if (!Number.isFinite(rate)) return '--';
+    if (rate === 0) return 'Steady';
+    return rate > 0 ? `${fmtTempDelta(rate, 1)}/hr` : `Warming ${fmtTempDelta(-rate, 1)}/hr`;
 }
 
 // Update Wet Pavement Display
@@ -1875,8 +1731,6 @@ function updatePrecipTypeDisplay(precipTypeData) {
     
     const iconEl = document.getElementById('precip-icon');
     const typeEl = document.getElementById('precip-type');
-    const riskBadgeEl = document.getElementById('precip-risk-badge');
-    const riskLevelEl = document.getElementById('precip-risk-level');
     const hourlyEl = document.getElementById('precip-hourly');
     const warningEl = document.getElementById('precip-warning');
     
@@ -1894,33 +1748,13 @@ function updatePrecipTypeDisplay(precipTypeData) {
     
     iconEl.textContent = icons[precipType] || '❓';
     typeEl.textContent = precipType.replace('_', ' ').toUpperCase();
-    
-    // Risk level styling
-    const riskLevel = (precipTypeData.black_ice_risk || 'low').toUpperCase();
-    riskLevelEl.textContent = `${riskLevel} RISK`;
-    
-    if (riskLevel === 'CRITICAL') {
-        riskBadgeEl.style.background = '#dc2626';
-        typeEl.style.color = '#dc2626';
-        warningEl.textContent = '🚨 FREEZING RAIN - IMMEDIATE BLACK ICE DANGER!';
-        warningEl.style.color = '#dc2626';
-        warningEl.style.fontWeight = 'bold';
-    } else if (riskLevel === 'HIGH') {
-        riskBadgeEl.style.background = '#f59e0b';
-        typeEl.style.color = '#f59e0b';
-        warningEl.textContent = convertUnitsInText(precipTypeData.warning_message) || '⚠️ High black ice risk';
-        warningEl.style.color = '#f59e0b';
-    } else if (riskLevel === 'MODERATE') {
-        riskBadgeEl.style.background = '#eab308';
-        typeEl.style.color = '#eab308';
-        warningEl.textContent = convertUnitsInText(precipTypeData.warning_message) || 'ℹ️ Moderate black ice risk';
-        warningEl.style.color = '#eab308';
-    } else {
-        riskBadgeEl.style.background = '#10b981';
-        typeEl.style.color = '#10b981';
-        warningEl.textContent = '✅ Low black ice risk from precipitation';
-        warningEl.style.color = '#10b981';
-    }
+    typeEl.style.color = '';
+
+    // The badge shows the same risk as the main circle; this card adds what the precipitation means
+    renderPrecipRiskBadge(sharedRisk);
+    warningEl.textContent = PRECIP_NOTES[precipType] || 'Precipitation type unavailable right now.';
+    warningEl.style.color = '';
+    warningEl.style.fontWeight = '';
     
     // Update hourly forecast (show next 3 hours)
     if (Array.isArray(precipTypeData.forecast_next_hour) && precipTypeData.forecast_next_hour.length > 0) {
@@ -2039,167 +1873,6 @@ function updateBridgeDisplay(data) {
 }
 
 // ==================== END ACCURACY UPGRADES ====================
-
-// Initialize IoT mesh network
-async function initializeMeshNetwork() {
-    if (!currentLocation.lat || !currentLocation.lng) return;
-    
-    try {
-        const response = await fetch(`${API_BASE}/api/mesh/initialize`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                lat: currentLocation.lat,
-                lon: currentLocation.lng,
-                radius_miles: 10,
-                sensor_count: 15
-            })
-        });
-        
-        if (!response.ok) throw new Error('Mesh initialization failed');
-        
-        const data = await response.json();
-        console.log('✅ IoT Mesh initialized:', data.sensors_created, 'sensors');
-        
-        window.sensorsInitialized = true;
-        
-        // Simulate sensor readings
-        simulateSensorReadings();
-    } catch (error) {
-        console.error('❌ Mesh initialization error:', error);
-    }
-}
-
-// Simulate sensor readings based on current weather
-async function simulateSensorReadings() {
-    try {
-        const weatherResponse = await fetch(
-            `${API_BASE}/api/weather/current?lat=${currentLocation.lat}&lon=${currentLocation.lng}`
-        );
-        const weatherData = await weatherResponse.json();
-        
-        const response = await fetch(`${API_BASE}/api/mesh/simulate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                weather_data: weatherData
-            })
-        });
-        
-        if (!response.ok) throw new Error('Sensor simulation failed');
-        
-        const data = await response.json();
-        console.log('✅ Simulated', data.sensors_updated, 'sensor readings');
-        
-        // Fetch updated sensor data
-        fetchSensorData();
-    } catch (error) {
-        console.error('❌ Sensor simulation error:', error);
-    }
-}
-
-// Fetch and display sensor data on map
-let sensorMarkers = [];
-let showingSensors = false;
-
-async function fetchSensorData() {
-    if (!currentLocation.lat || !currentLocation.lng) return;
-    
-    try {
-        const response = await fetch(
-            `${API_BASE}/api/mesh/sensors?lat=${currentLocation.lat}&lon=${currentLocation.lng}&radius_miles=10`
-        );
-        
-        if (!response.ok) throw new Error('Sensor fetch failed');
-        
-        const data = await response.json();
-        
-        if (data.success && data.sensors) {
-            window.sensorData = data.sensors;
-            updateMeshDisplay(data.summary);
-            
-            if (showingSensors) {
-                displaySensorsOnMap(data.sensors);
-            }
-        }
-    } catch (error) {
-        console.error('❌ Sensor fetch error:', error);
-    }
-}
-
-// Display sensor markers on map
-function displaySensorsOnMap(sensors) {
-    rememberRender(displaySensorsOnMap, arguments);
-    if (!showingSensors) return;
-    // Clear existing markers
-    sensorMarkers.forEach(marker => map.removeLayer(marker));
-    sensorMarkers = [];
-    
-    sensors.forEach(sensor => {
-        const isFreezing = sensor.readings.surface_temp <= 32;
-        
-        const marker = L.marker([sensor.location.lat, sensor.location.lon], {
-            icon: L.divIcon({
-                className: isFreezing ? 'sensor-marker freeze-alert' : 'sensor-marker',
-                html: '🌡️',
-                iconSize: [32, 32]
-            })
-        });
-        
-        // Create popup with sensor data
-        const popup = `
-            <div class="sensor-popup">
-                <div class="popup-title">${sensor.type.replace('_', ' ').toUpperCase()}</div>
-                <div class="popup-data">
-                    <div class="data-item">
-                        <span class="data-label">Air Temp</span>
-                        <span class="data-value">${fmtTemp(sensor.readings.temperature, 1)}</span>
-                    </div>
-                    <div class="data-item">
-                        <span class="data-label">Surface</span>
-                        <span class="data-value">${fmtTemp(sensor.readings.surface_temp, 1)}</span>
-                    </div>
-                    <div class="data-item">
-                        <span class="data-label">Friction</span>
-                        <span class="data-value">${sensor.readings.friction_index?.toFixed(2)}</span>
-                    </div>
-                    <div class="data-item">
-                        <span class="data-label">Humidity</span>
-                        <span class="data-value">${sensor.readings.humidity?.toFixed(0)}%</span>
-                    </div>
-                </div>
-                <div style="margin-top: 8px; font-size: 11px; color: #666;">
-                    ${fmtDist(sensor.distance_miles)} away
-                </div>
-            </div>
-        `;
-        
-        marker.bindPopup(popup);
-        marker.addTo(map);
-        sensorMarkers.push(marker);
-    });
-    
-    console.log('📍 Displayed', sensors.length, 'sensor markers');
-}
-
-// Toggle sensor display
-function toggleSensorsOnMap() {
-    showingSensors = !showingSensors;
-    
-    if (showingSensors) {
-        switchView('map');
-        if (window.sensorData) {
-            displaySensorsOnMap(window.sensorData);
-        } else {
-            fetchSensorData();
-        }
-        document.getElementById('toggle-sensors-btn').querySelector('.btn-text').textContent = 'Hide Sensors';
-    } else {
-        sensorMarkers.forEach(marker => map.removeLayer(marker));
-        sensorMarkers = [];
-        document.getElementById('toggle-sensors-btn').querySelector('.btn-text').textContent = 'Show Sensors on Map';
-    }
-}
 
 // ============================================================================
 // PERFORMANCE OPTIMIZATIONS
@@ -2436,9 +2109,6 @@ function setupEventListeners() {
     document.getElementById('refresh-btn').addEventListener('click', () => {
         refreshAll(true);
     });
-    
-    // Toggle sensors button
-    document.getElementById('toggle-sensors-btn').addEventListener('click', toggleSensorsOnMap);
     
     // Alert close
     document.getElementById('alert-close').addEventListener('click', () => {

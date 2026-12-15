@@ -2,6 +2,8 @@
 from datetime import datetime, timezone
 import math
 
+from risk_trend import risk_level, score_parts
+
 MAX_WEATHER_AGE_SECONDS = 90 * 60
 MAX_CLOCK_SKEW_SECONDS = 5 * 60
 MAX_PAVEMENT_AGE_SECONDS = 60 * 60
@@ -91,13 +93,9 @@ def score_current_risk(data, dew_point_formula, *, require_timestamp=False):
     if not pavement:
         road = read_number(estimated_road, 'pavement temperature', -160, 210)
         distance, pavement_time = None, None
-    spread = max(0.0, air - dew)
-    cold = max(0.0, min(1.0, (38 - road) / 10))
-    moisture = 1.0 if precip > 0 else max(0.15, min(1.0, 1 - (spread - 2) / 10))
-    risk = round(cold * moisture, 3)
-    percent = int(round(risk * 100))
-    level = ('Very Low' if percent < 10 else 'Low' if percent < 30 else
-             'Medium' if percent < 55 else 'High' if percent < 80 else 'Very High')
+    parts = score_parts(air, dew, road, precip)
+    spread, risk, percent = parts['spread'], parts['risk'], parts['percent']
+    level = risk_level(percent)
     detail = 'precipitation reported' if precip > 0 else 'air near saturation' if spread <= 3 else 'drier air'
     return {
         'success': True, 'risk': risk, 'risk_percent': percent, 'risk_level': level,
@@ -106,7 +104,10 @@ def score_current_risk(data, dew_point_formula, *, require_timestamp=False):
         'pavement_source': 'rwis_sensor' if pavement else 'estimate',
         'pavement_observed_at': pavement_time, 'pavement_distance_miles': distance,
         'factors': {'road_temp_f': round(road, 1), 'dew_point_spread_f': round(spread, 1),
-                    'precipitation_reported': precip > 0},
+                    'precipitation_reported': precip > 0,
+                    # The two parts of the score, 0-100, for the Home tab's breakdown
+                    'cold_score': int(round(parts['cold'] * 100)),
+                    'moisture_score': int(round(parts['moisture'] * 100))},
         'message': (f'{level} estimated black ice risk: pavement {road:.0f}°F '
                     f'from a sensor {distance:.1f} mi away, {detail}.' if pavement else
                     f'{level} estimated black ice risk: modeled pavement about {road:.0f}°F, {detail}.'),

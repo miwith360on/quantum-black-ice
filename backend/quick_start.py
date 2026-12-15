@@ -36,6 +36,7 @@ from overnight_cooling_predictor import OvernightCoolingPredictor
 from recent_precipitation_tracker import RecentPrecipitationTracker
 from ice_risk_inputs import RiskInputError, observed_timestamp, read_number, score_current_risk
 import weather_grid
+import risk_trend
 
 load_dotenv()
 
@@ -254,20 +255,15 @@ def get_current_weather():
 
 def _black_ice_score(temp_f, humidity, dew_f=None, precip=0.0, road_f=None):
     """
-    Fast, explainable black ice score (0-100).
+    Fast, explainable black ice score (0-100), the same formula as the main risk circle.
     Needs two things: a road at/near freezing, and water on it (wet road or air near saturation).
     """
     if dew_f is None:
         dew_f = BridgeFreezeCalculator._dew_point_f(temp_f, humidity if humidity is not None else 70)
     surface = road_f if road_f is not None else temp_f
-    cold = max(0.0, min(1.0, (38 - surface) / 10))      # 0 at 38°F+, 1 at 28°F and below
-    spread = temp_f - dew_f
-    moisture = 1.0 if (precip or 0) > 0 else max(0.15, min(1.0, 1 - (spread - 2) / 10))
-    risk = round(cold * moisture, 3)
-    percent = int(round(risk * 100))
-    level = ("Very Low" if percent < 10 else "Low" if percent < 30 else
-             "Medium" if percent < 55 else "High" if percent < 80 else "Very High")
-    return {'risk': risk, 'percent': percent, 'level': level, 'spread': spread}
+    parts = risk_trend.score_parts(temp_f, dew_f, surface, precip)
+    return {'risk': parts['risk'], 'percent': parts['percent'],
+            'level': risk_trend.risk_level(parts['percent']), 'spread': temp_f - dew_f}
 
 
 # ML prediction endpoint with flexible input
@@ -401,7 +397,7 @@ def _hourly_trend(lat, lon):
     if cached and time.time() - cached[0] < 15 * 60:
         return cached[1]
     try:
-        hours = _openmeteo_hourly(lat, lon, hours=4)
+        hours = _openmeteo_hourly(lat, lon, hours=12)
     except Exception as e:
         app.logger.warning(f"Short-term trend unavailable: {e}")
         return None
@@ -413,20 +409,15 @@ def _hourly_trend(lat, lon):
 
 def _forecast_at(hours, field, minutes_ahead):
     """Linear interpolation of an hourly field, minutes from now."""
-    now = datetime.now()
-    pos = (now.minute + minutes_ahead) / 60.0      # hours[0] is the current hour
-    i = min(int(pos), len(hours) - 2)
-    a, b = hours[i].get(field), hours[i + 1].get(field)
-    if a is None or b is None:
-        return a if a is not None else b
-    return a + (b - a) * (pos - i)
+    return risk_trend.forecast_at(hours, field, minutes_ahead, datetime.now().minute)
 
 
 def _short_term_outlook(weather_data, lat=None, lon=None):
     """
     Projects the main black ice score forward. Air and road temperature move with the
-    hourly forecast trend; dew point too. With no forecast, the outlook stays at the
-    current score instead of inventing a trend. None if there is no temperature.
+    hourly forecast trend; dew point too. The same trend sets the Overnight card's
+    cooling rate. With no forecast, or a forecast change under half a degree, the outlook
+    stays at the current score instead of inventing a trend. None if there is no temperature.
     """
     temp = _first_present(weather_data, 'temperature', 'temp')
     if temp is None:
@@ -443,36 +434,51 @@ def _short_term_outlook(weather_data, lat=None, lon=None):
 
     hours = _hourly_trend(lat if lat is not None else weather_data.get('lat'),
                           lon if lon is not None else weather_data.get('lon'))
+    trend = risk_trend.temperature_trend(hours, datetime.now().minute) if hours else None
+    moving = trend is not None and not trend['flat']
     probs = {}
     for m in (30, 60, 90):
         d_temp = d_dew = 0.0
         p = precip
-        if hours:
+        if moving:
             t_now, t_then = _forecast_at(hours, 'temperature', 0), _forecast_at(hours, 'temperature', m)
             dw_now, dw_then = _forecast_at(hours, 'dew_point', 0), _forecast_at(hours, 'dew_point', m)
             if t_now is not None and t_then is not None:
                 d_temp = t_then - t_now
             if dw_now is not None and dw_then is not None:
                 d_dew = dw_then - dw_now
+        if hours:
             p = max(precip, _forecast_at(hours, 'precipitation', m) or 0)
         score = _black_ice_score(temp + d_temp, humidity, dew + d_dew, p, road + d_temp)
         probs[f'{m}_min'] = score['percent']
 
     top = max(probs.values())
-    level = 'CRITICAL' if top >= 80 else 'HIGH' if top >= 55 else 'MODERATE' if top >= 30 else 'LOW'
-    color = {'CRITICAL': '#FF0000', 'HIGH': '#FF6B00', 'MODERATE': '#FFD700', 'LOW': '#00FF00'}[level]
+    level = risk_trend.risk_level(top)
+    color = {'Very Low': '#10b981', 'Low': '#10b981', 'Medium': '#eab308',
+             'High': '#f97316', 'Very High': '#dc2626'}[level]
     peak = max(('30min', '60min', '90min'), key=lambda k: probs[k.replace('min', '_min')])
     change = probs['90_min'] - probs['30_min']
-    trend = 'rising' if change >= 5 else 'falling' if change <= -5 else 'steady'
+    risk_trend_word = 'rising' if change >= 5 else 'falling' if change <= -5 else 'steady'
+    if trend is None:
+        message = 'Forecast trend unavailable: showing current risk'
+    elif trend['flat']:
+        message = (f'Temperature holds near {temp:.0f}°F, but precipitation in the forecast '
+                   f'means risk is {risk_trend_word}' if risk_trend_word != 'steady' else
+                   f'Forecast temperature holds near {temp:.0f}°F for the next 90 minutes')
+    else:
+        word = 'drops' if trend['change_f'] < 0 else 'rises'
+        message = (f'Forecast {word} about {abs(trend["change_f"]):.1f}°F in 90 minutes '
+                   f'({abs(trend["cooling_per_hour"]):.1f}°F/hr), so risk is {risk_trend_word}')
     return {
         'risk_level': level,
         'color': color,
         'freeze_probability': probs,
         'peak_risk_time': peak,
-        'trend': trend,
-        'alert_message': (f'Black ice risk {trend} over the next 90 minutes' if hours else
-                          'Forecast trend unavailable: showing current risk'),
-        'method': 'trend' if hours else 'current',
+        'trend': risk_trend_word,
+        'temp_change_90_f': trend['change_f'] if trend else None,
+        'cooling_rate_per_hour': (0.0 if trend['flat'] else trend['cooling_per_hour']) if trend else None,
+        'alert_message': message,
+        'method': 'trend' if trend else 'current',
     }
 
 
@@ -913,6 +919,11 @@ def predict_overnight_freeze():
             wind_speed_mph=data.get('wind_speed_mph', 5),
             cloud_cover_percent=data.get('cloud_cover_percent', 0)
         )
+        # Cooling rate and lows come from the same hourly forecast as the freeze watch
+        hours = _hourly_trend(data.get('lat'), data.get('lon'))
+        prediction = risk_trend.apply_forecast_to_overnight(
+            prediction, hours, datetime.now().minute, local_now,
+            overnight_cooling._calculate_risk_level)
         
         return jsonify({
             'success': True,
