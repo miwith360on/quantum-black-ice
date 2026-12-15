@@ -26,7 +26,7 @@ function harness() {
         setTimeout: () => 1, clearTimeout() {}, DriverAlerts: { update() {} } });
     vm.runInContext(unitsCode, context);
     vm.runInContext(between('// Only the newest location request', '// Update UI functions'), context);
-    vm.runInContext(between('function updatePredictionDisplay', 'function updateMLStatus'), context);
+    vm.runInContext(between('function updatePredictionDisplay', 'function updateRadarLayers'), context);
     vm.runInContext(between('function renderSharedRiskCards', '// Update Road Temperature Display'), context);
     vm.runInContext(between('function updatePrecipTypeDisplay', '// Update Bridge Freeze Display'), context);
     return { el: id => document.getElementById(id), run: expr => vm.runInContext(expr, context) };
@@ -74,4 +74,22 @@ test('overnight card keeps words small and never shows a made-up 0 cooling rate'
 test('the demo sensor card and BIFI score are gone from Home', () => {
     assert.doesNotMatch(html, /IoT Sensor Network|toggle-sensors-btn|bifi-score/);
     assert.doesNotMatch(code, /initializeMeshNetwork|api\/bifi\/calculate|toggleSensorsOnMap/);
+});
+
+test('bridge badges use the Home risk scale', () => {
+    const { run } = harness();
+    run(between('const BRIDGE_RISK_COLORS', 'function updateBridgeDisplay'));
+    assert.equal(run("bridgeRisk({risk_percent: 40, freeze_risk: 'moderate'}).label"), '40% moderate');
+    assert.equal(run("bridgeRisk({risk_percent: 61, freeze_risk: 'high'}).color"), '#f97316');
+    assert.equal(run("bridgeRisk({freeze_risk: 'low'}).label"), 'Low');
+});
+
+test('Local Route Outlook follows the live reading instead of waiting on a model', () => {
+    const { el, run } = harness();
+    run(`updatePredictionDisplay({ ...${JSON.stringify(reading)}, risk_percent: 40,
+        pavement_source: 'rwis_sensor', pavement_distance_miles: 1.2 })`);
+    assert.equal(el('ml-status-text').textContent, 'Live estimate');
+    assert.match(el('outlook-inputs').textContent, /pavement sensor .* away/);
+    assert.ok(!html.includes('Model Loading') && !code.includes("'Model Loading'"));
+    assert.ok(!html.includes('id="confidence-bar"'));
 });

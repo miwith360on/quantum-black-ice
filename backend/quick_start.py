@@ -836,7 +836,7 @@ def nearby_bridges():
             bridges.append({**b, 'freeze': risk})
 
         # Most dangerous first, then closest
-        bridges.sort(key=lambda b: (rank[b['freeze']['freeze_risk']], b['distance_m']))
+        bridges.sort(key=lambda b: (rank[b['freeze']['freeze_risk']], -b['freeze']['risk_percent'], b['distance_m']))
         counts = {lvl: sum(1 for b in bridges if b['freeze']['freeze_risk'] == lvl) for lvl in rank}
 
         return jsonify({
@@ -1100,52 +1100,34 @@ def get_24hour_forecast():
     if lat is None or lon is None:
         return jsonify({'success': False, 'error': 'Latitude and longitude required'}), 400
 
+    # Home's pavement minus air temperature, so hour 0 starts where Home's score does
+    road_offset = risk_trend.clean_road_offset(request.args.get('road_offset_f'))
+
     key = (round(lat, 2), round(lon, 2))
     cached = _forecast_cache.get(key)
     if cached and time.time() - cached[0] < 15 * 60:
-        return jsonify(cached[1])
-
-    hours, source = None, None
-    try:
-        noaa = noaa_service.get_hourly_forecast(lat, lon, hours=24)
-        if noaa:
-            hours, source = noaa, 'NOAA'
-    except Exception as e:
-        app.logger.warning(f"NOAA hourly forecast failed: {e}")
-    if not hours:
+        hours, source = cached[1]
+    else:
+        hours, source = None, None
         try:
-            hours, source = _openmeteo_hourly(lat, lon), 'Open-Meteo'
+            noaa = noaa_service.get_hourly_forecast(lat, lon, hours=24)
+            if noaa:
+                hours, source = noaa, 'NOAA'
         except Exception as e:
-            app.logger.error(f"Open-Meteo hourly forecast failed: {e}")
+            app.logger.warning(f"NOAA hourly forecast failed: {e}")
+        if not hours:
+            try:
+                hours, source = _openmeteo_hourly(lat, lon), 'Open-Meteo'
+            except Exception as e:
+                app.logger.error(f"Open-Meteo hourly forecast failed: {e}")
+        if not hours:
+            # No real data: say so instead of drawing made-up numbers
+            return jsonify({'success': False, 'error': 'Forecast is temporarily unavailable'}), 503
+        _forecast_cache[key] = (time.time(), (hours, source))
 
-    if not hours:
-        # No real data: say so instead of drawing made-up numbers
-        return jsonify({'success': False, 'error': 'Forecast is temporarily unavailable'}), 503
-
-    hourly_data = []
-    for hour in hours:
-        temp = hour.get('temperature')
-        if temp is None:
-            continue
-        score = _black_ice_score(float(temp), hour.get('humidity'), hour.get('dew_point'),
-                                 hour.get('precipitation') or 0)
-        hourly_data.append({
-            'time': hour.get('time'),
-            'temperature': temp,
-            'black_ice_probability': score['percent'],
-            'risk_level': score['level'],
-            'dew_point': hour.get('dew_point'),
-            'humidity': hour.get('humidity'),
-            'wind_speed': hour.get('wind_speed'),
-            'precipitation': hour.get('precipitation'),
-            'precipitation_probability': hour.get('precipitation_probability'),
-            'summary': hour.get('short_forecast'),
-        })
-
-    result = {'success': True, 'hourly_forecast': hourly_data, 'source': source,
-              'location': {'lat': lat, 'lon': lon}}
-    _forecast_cache[key] = (time.time(), result)
-    return jsonify(result)
+    hourly_data = risk_trend.score_forecast_hours(hours, road_offset, BridgeFreezeCalculator._dew_point_f)
+    return jsonify({'success': True, 'hourly_forecast': hourly_data, 'source': source,
+                    'road_offset_f': road_offset, 'location': {'lat': lat, 'lon': lon}})
 
 
 @app.route('/api/map/grid', methods=['GET'])

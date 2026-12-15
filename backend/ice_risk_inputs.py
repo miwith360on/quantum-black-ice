@@ -103,7 +103,8 @@ def score_current_risk(data, dew_point_formula, *, require_timestamp=False):
         'prediction': level, 'observed_at': observation,
         'pavement_source': 'rwis_sensor' if pavement else 'estimate',
         'pavement_observed_at': pavement_time, 'pavement_distance_miles': distance,
-        'factors': {'road_temp_f': round(road, 1), 'dew_point_spread_f': round(spread, 1),
+        'factors': {'road_temp_f': round(road, 1), 'air_temp_f': round(air, 1),
+                    'dew_point_spread_f': round(spread, 1),
                     'precipitation_reported': precip > 0,
                     # The two parts of the score, 0-100, for the Home tab's breakdown
                     'cold_score': int(round(parts['cold'] * 100)),

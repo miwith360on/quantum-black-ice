@@ -125,3 +125,22 @@ test('a route forecast keeps the worst risk and the coldest temperature each hou
     const merged = run('combineRouteForecasts([a, b])');
     assert.deepEqual(Array.from(merged, (h) => [h.black_ice_probability, h.temperature]), [[25, 34], [40, 30]]);
 });
+
+test('forecast tab uses the Home risk scale and shows Home\'s number for the current hour', () => {
+    const { run, context } = load();
+    assert.equal(run('riskClass(40)'), 'moderate');
+    assert.equal(run('riskClass(90)'), 'very-high');
+    assert.equal(run('riskClass(5)'), 'very-low');
+    // Same thresholds as Home's labels
+    assert.equal(run('riskBand(54).label'), 'Moderate');
+    assert.equal(run('riskBand(55).label'), 'High');
+    context.sharedRisk = { risk_percent: 40, factors: { road_temp_f: 34, air_temp_f: 30.2 } };
+    context.hours = [hour(8, 90, 30), hour(9, 100, 29)];
+    context.now = new Date(at(8).getTime() + 20 * 60 * 1000);
+    const shown = run('withLiveHour(hours, sharedRisk, now)');
+    assert.equal(shown[0].black_ice_probability, 40);
+    assert.equal(shown[0].live, true);
+    assert.equal(shown[1].black_ice_probability, 100);
+    assert.equal(run('homeRoadOffset(sharedRisk)'), 3.8);
+    assert.equal(run('homeRoadOffset(null)'), 0);
+});

@@ -5,7 +5,7 @@ Wet roads + freezing temp = instant black ice
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Optional
 import requests
 
@@ -89,7 +89,8 @@ class RecentPrecipitationTracker:
             'past_hours': hours_back,
             'forecast_hours': 1,
             'temperature_unit': 'fahrenheit',
-            'precipitation_unit': 'inch'
+            'precipitation_unit': 'inch',
+            'timezone': 'GMT',  # times are read as UTC in _hours_since
         }
         
         response = requests.get(url, params=params, timeout=30)
@@ -123,19 +124,20 @@ class RecentPrecipitationTracker:
         last_precip_hour = None
         
         for i in range(len(precipitation)):
-            if precipitation[i] > 0:
+            if (precipitation[i] or 0) > 0:
                 total_precip += precipitation[i]
-                total_rain += rain[i] if i < len(rain) else 0
-                total_snow += snowfall[i] if i < len(snowfall) else 0
-                
-                if last_precip_hour is None:
-                    last_precip_hour = i
+                total_rain += (rain[i] or 0) if i < len(rain) else 0
+                total_snow += (snowfall[i] or 0) if i < len(snowfall) else 0
+                # Keep the NEWEST wet hour. (Keeping the first one made a long
+                # snowfall read "6.0 hours ago" for as long as it kept snowing.)
+                last_precip_hour = i
         
         # No recent precipitation
         if total_precip == 0:
             return {
                 'had_recent_precipitation': False,
                 'hours_since_precip': None,
+                'hours_back': hours_back,
                 'precipitation_type': 'none',
                 'amount_inches': 0.0,
                 'pavement_likely_wet': False,
@@ -145,7 +147,7 @@ class RecentPrecipitationTracker:
             }
         
         # Calculate hours since last precipitation
-        hours_since = hours_back - last_precip_hour if last_precip_hour is not None else hours_back
+        hours_since = self._hours_since(times, last_precip_hour, len(precipitation))
         
         # Determine precipitation type
         if total_rain > total_snow:
@@ -191,6 +193,20 @@ class RecentPrecipitationTracker:
             'total_snow_inches': round(total_snow, 2)
         }
     
+    @staticmethod
+    def _hours_since(times, index, count, now=None):
+        """
+        Hours from the end of the newest wet hour to now. Open-Meteo's hourly
+        precipitation at time T is the total for the hour ending at T, so it ended
+        at T. Falls back to counting slots from the end when times can't be read.
+        """
+        now = now or datetime.now(timezone.utc)
+        try:
+            ended = datetime.fromisoformat(times[index]).replace(tzinfo=timezone.utc)
+            return max(0.0, (now - ended).total_seconds() / 3600)
+        except (IndexError, TypeError, ValueError):
+            return float(max(0, count - 1 - index))
+
     def _is_pavement_wet(
         self,
         hours_since_precip: float,

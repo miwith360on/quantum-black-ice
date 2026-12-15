@@ -129,3 +129,58 @@ def apply_forecast_to_overnight(prediction, hours, minute_now, local_now, level_
         'warning_message': message,
     })
     return out
+
+
+# The Forecast tab starts from Home's pavement temperature: Home's pavement-minus-air
+# difference is carried into the forecast and fades out over this many hours, since
+# pavement drifts back toward air temperature as conditions change.
+ROAD_OFFSET_FADE_HOURS = 6.0
+MAX_ROAD_OFFSET_F = 15.0
+
+
+def clean_road_offset(value):
+    """Home's pavement minus air temperature, in °F. Anything unusable counts as 0."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if v != v or v in (float('inf'), float('-inf')):
+        return 0.0
+    return max(-MAX_ROAD_OFFSET_F, min(MAX_ROAD_OFFSET_F, v))
+
+
+def road_offset_at(offset_f, hours_ahead):
+    return offset_f * max(0.0, 1.0 - hours_ahead / ROAD_OFFSET_FADE_HOURS)
+
+
+def score_forecast_hours(hours, road_offset_f, dew_point_formula):
+    """
+    Hourly black ice risk on the same score and scale as Home. hours[0] is the current hour.
+    Without Home's pavement reading (offset 0) the pavement is taken to be at air temperature.
+    """
+    out = []
+    for i, hour in enumerate(hours):
+        temp = hour.get('temperature')
+        if temp is None:
+            continue
+        temp = float(temp)
+        dew = hour.get('dew_point')
+        if dew is None:
+            humidity = hour.get('humidity')
+            dew = dew_point_formula(temp, humidity if humidity is not None else 70)
+        road = temp + road_offset_at(road_offset_f, i)
+        parts = score_parts(temp, float(dew), road, hour.get('precipitation') or 0)
+        out.append({
+            'time': hour.get('time'),
+            'temperature': temp,
+            'road_temp_f': round(road, 1),
+            'black_ice_probability': parts['percent'],
+            'risk_level': risk_level(parts['percent']),
+            'dew_point': hour.get('dew_point'),
+            'humidity': hour.get('humidity'),
+            'wind_speed': hour.get('wind_speed'),
+            'precipitation': hour.get('precipitation'),
+            'precipitation_probability': hour.get('precipitation_probability'),
+            'summary': hour.get('short_forecast'),
+        })
+    return out
