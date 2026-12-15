@@ -30,7 +30,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     
     <!-- Mobile Styles (cache bust) -->
-    <link rel="stylesheet" href="mobile-styles.css?v=4.2">
+    <link rel="stylesheet" href="mobile-styles.css?v=4.3">
     
     <!-- Fonts -->
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -132,52 +132,31 @@
                 </div>
             </div>
 
-            <!-- BIFI Score Card -->
-            <div class="card bifi-card">
-                <h2 class="card-title">📊 Black Ice Formation Index (BIFI)</h2>
-                
-                <div class="bifi-display">
-                    <div class="bifi-score-circle" id="bifi-circle">
-                        <div class="bifi-score" id="bifi-score">--</div>
-                        <div class="bifi-max">/100</div>
-                    </div>
-                    <div class="bifi-level" id="bifi-level">Calculating...</div>
+            <!-- What's driving the risk: the parts of the same score as the circle above -->
+            <div class="card bifi-card" id="risk-breakdown-card">
+                <h2 class="card-title">📊 What's Driving the Risk</h2>
+
+                <div class="bifi-interpretation" id="breakdown-summary">
+                    Waiting for the current risk...
                 </div>
-                
-                <div class="bifi-interpretation" id="bifi-interpretation">
-                    Analyzing atmospheric conditions...
-                </div>
-                
-                <div class="bifi-components" id="bifi-components">
+
+                <div class="bifi-components">
                     <div class="component-bar">
-                        <div class="component-label">Temperature</div>
+                        <div class="component-label">Pavement cold</div>
                         <div class="component-progress">
-                            <div class="component-fill" id="bifi-temp-bar" style="width: 0%"></div>
+                            <div class="component-fill" id="breakdown-cold-bar" style="width: 0%"></div>
                         </div>
-                        <div class="component-value" id="bifi-temp-val">--</div>
+                        <div class="component-value" id="breakdown-cold-val">--</div>
                     </div>
                     <div class="component-bar">
-                        <div class="component-label">Humidity</div>
+                        <div class="component-label">Moisture</div>
                         <div class="component-progress">
-                            <div class="component-fill" id="bifi-humidity-bar" style="width: 0%"></div>
+                            <div class="component-fill" id="breakdown-moisture-bar" style="width: 0%"></div>
                         </div>
-                        <div class="component-value" id="bifi-humidity-val">--</div>
-                    </div>
-                    <div class="component-bar">
-                        <div class="component-label">Dew Point</div>
-                        <div class="component-progress">
-                            <div class="component-fill" id="bifi-dewpoint-bar" style="width: 0%"></div>
-                        </div>
-                        <div class="component-value" id="bifi-dewpoint-val">--</div>
-                    </div>
-                    <div class="component-bar">
-                        <div class="component-label">Wind Effect</div>
-                        <div class="component-progress">
-                            <div class="component-fill" id="bifi-wind-bar" style="width: 0%"></div>
-                        </div>
-                        <div class="component-value" id="bifi-wind-val">--</div>
+                        <div class="component-value" id="breakdown-moisture-val">--</div>
                     </div>
                 </div>
+                <div class="breakdown-note" id="breakdown-note"></div>
             </div>
 
             <!-- Short-term Freeze Watch Card -->
@@ -213,36 +192,6 @@
                 </div>
             </div>
 
-            <!-- IoT Mesh Network Card -->
-            <div class="card mesh-card">
-                <h2 class="card-title">🌐 IoT Sensor Network <span class="demo-badge">Demo</span></h2>
-                <div class="demo-note">Simulated sensors showing how a roadside sensor network would work. Not real readings.</div>
-                
-                <div class="mesh-summary">
-                    <div class="mesh-stat">
-                        <div class="mesh-stat-value" id="mesh-sensor-count">--</div>
-                        <div class="mesh-stat-label">Active Sensors</div>
-                    </div>
-                    <div class="mesh-stat">
-                        <div class="mesh-stat-value" id="mesh-confidence">--</div>
-                        <div class="mesh-stat-label">Confidence</div>
-                    </div>
-                    <div class="mesh-stat">
-                        <div class="mesh-stat-value" id="mesh-freeze-alerts">--</div>
-                        <div class="mesh-stat-label">Freeze Alerts</div>
-                    </div>
-                </div>
-                
-                <div class="mesh-message" id="mesh-message">
-                    🌐 Initializing sensor network...
-                </div>
-                
-                <button class="btn-secondary" id="toggle-sensors-btn">
-                    <span class="btn-icon">📍</span>
-                    <span class="btn-text">Show Sensors on Map</span>
-                </button>
-            </div>
-
             <!-- Overnight Freeze Prediction Card -->
             <div class="card overnight-card">
                 <h2 class="card-title">🌙 Overnight Freeze Prediction</h2>
@@ -264,10 +213,6 @@
                             <div class="stat-value" id="cooling-rate">--°F/hr</div>
                         </div>
                     </div>
-                </div>
-                
-                <div class="risk-badge" id="overnight-risk-badge">
-                    <span id="overnight-risk-level">Analyzing...</span>
                 </div>
                 
                 <div class="overnight-message" id="overnight-message">
@@ -556,6 +501,6 @@
     <script src="alerts.js?v=1.0"></script>
     <script src="forecast.js?v=1.0"></script>
     <script src="settings.js?v=1.2"></script>
-    <script src="mobile.js?v=5.2"></script>
+    <script src="mobile.js?v=5.3"></script>
 </body>
 </html>
