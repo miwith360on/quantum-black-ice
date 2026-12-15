@@ -46,6 +46,20 @@ const SETTING_CHOICES = {
 
 const ALERT_THRESHOLDS = { moderate: 30, high: 60 };
 
+// One risk label scale for every tab, the same thresholds as the server's score
+// (risk_trend.risk_level). key is a CSS-safe name for the band.
+const RISK_BANDS = [
+    { below: 10, label: 'Very low', key: 'very-low', cls: 'low', color: '#10b981' },
+    { below: 30, label: 'Low', key: 'low', cls: 'low', color: '#10b981' },
+    { below: 55, label: 'Moderate', key: 'moderate', cls: 'medium', color: '#eab308' },
+    { below: 80, label: 'High', key: 'high', cls: 'high', color: '#f97316' },
+    { below: Infinity, label: 'Very high', key: 'very-high', cls: 'high', color: '#dc2626' },
+];
+
+function riskBand(percent) {
+    return Number.isFinite(percent) ? RISK_BANDS.find(b => percent < b.below) : null;
+}
+
 function cloneDefaults() {
     return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
 }

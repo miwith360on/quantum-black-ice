@@ -2798,10 +2798,10 @@ body.map-open .bottom-safe-area { display: none; }
 /* ---------- 24 Hour Forecast ---------- */
 .fc-summary { font-size: 15px; line-height: 1.45; margin-bottom: 12px; }
 .fc-chart { width: 100%; height: auto; display: block; }
-.fc-bar.minimal { fill: #10b981; }
-.fc-bar.low { fill: #84cc16; }
-.fc-bar.moderate { fill: #f59e0b; }
-.fc-bar.high { fill: #ef4444; }
+.fc-bar.very-low, .fc-bar.low { fill: #10b981; }
+.fc-bar.moderate { fill: #eab308; }
+.fc-bar.high { fill: #f97316; }
+.fc-bar.very-high { fill: #dc2626; }
 .fc-temp-line { fill: none; stroke: #60a5fa; stroke-width: 2.5; stroke-linejoin: round; }
 .fc-freeze { stroke: #93c5fd; stroke-dasharray: 4 3; stroke-width: 1; }
 .fc-grid { stroke: rgba(148, 163, 184, 0.25); stroke-width: 1; }
@@ -2810,8 +2810,8 @@ body.map-open .bottom-safe-area { display: none; }
 .fc-legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--text-secondary); margin-top: 8px; }
 .fc-legend span { display: inline-flex; align-items: center; gap: 4px; }
 .fc-swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
-.fc-swatch.minimal { background: #10b981; } .fc-swatch.low { background: #84cc16; }
-.fc-swatch.moderate { background: #f59e0b; } .fc-swatch.high { background: #ef4444; }
+.fc-swatch.low { background: #10b981; } .fc-swatch.moderate { background: #eab308; }
+.fc-swatch.high { background: #f97316; } .fc-swatch.very-high { background: #dc2626; }
 .fc-swatch.line { height: 3px; background: #60a5fa; }
 .fc-source { font-size: 11px; color: var(--text-secondary); margin-top: 8px; }
 .fc-empty { padding: 24px 8px; text-align: center; color: var(--text-secondary); }
@@ -2834,10 +2834,10 @@ body.map-open .bottom-safe-area { display: none; }
 .fc-row-precip { color: #60a5fa; }
 .fc-row-wind { color: var(--text-secondary); font-size: 12px; }
 .fc-row-risk { text-align: center; font-weight: 700; border-radius: 8px; padding: 2px 0; font-size: 12px; }
-.fc-row-risk.minimal { background: rgba(16, 185, 129, 0.18); color: #10b981; }
-.fc-row-risk.low { background: rgba(132, 204, 22, 0.18); color: #65a30d; }
-.fc-row-risk.moderate { background: rgba(245, 158, 11, 0.2); color: #f59e0b; }
-.fc-row-risk.high { background: rgba(239, 68, 68, 0.2); color: #ef4444; }
+.fc-row-risk.very-low, .fc-row-risk.low { background: rgba(16, 185, 129, 0.18); color: #10b981; }
+.fc-row-risk.moderate { background: rgba(234, 179, 8, 0.2); color: #ca8a04; }
+.fc-row-risk.high { background: rgba(249, 115, 22, 0.2); color: #f97316; }
+.fc-row-risk.very-high { background: rgba(220, 38, 38, 0.2); color: #dc2626; }
 
 .fc-route { padding: 10px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.12); }
 .fc-route:last-child { border-bottom: none; }
@@ -3010,3 +3010,7 @@ body.map-open .bottom-safe-area { display: none; }
     color: rgba(255, 255, 255, 0.65);
     margin-top: 8px;
 }
+
+/* Local Route Outlook: what the reading is based on */
+.outlook-inputs { font-size: 12px; color: var(--text-secondary); margin-top: 8px; }
+.outlook-inputs:empty { display: none; }

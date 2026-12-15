@@ -34,7 +34,9 @@ test('failed weather refresh erases the old rating and confidence', async () => 
     assert.equal(document.getElementById('risk-label').textContent, 'Risk unavailable');
     assert.equal(document.getElementById('risk-circle').className, 'risk-circle');
     assert.equal(document.getElementById('risk-percentage').textContent, '--');
-    assert.equal(document.getElementById('confidence-value').textContent, '--');
+    // The Local Route Outlook says it has no reading instead of showing an old one
+    assert.equal(document.getElementById('ml-status-text').textContent, 'No current reading');
+    assert.equal(document.getElementById('outlook-inputs').textContent, '');
 });
 
 test('incomplete prediction does not become zero percent', async () => {
@@ -119,7 +121,11 @@ test('wet pavement and overnight cards communicate uncertainty', () => {
     assert.equal(h.document.getElementById('pavement-status-text').textContent, 'No recent precipitation reported');
     h.run("updateWetPavementDisplay({pavement_likely_wet:true, hours_since_precip:1, black_ice_risk_multiplier:1.5})");
     assert.equal(h.document.getElementById('pavement-status-text').textContent, 'Pavement may be wet');
-    assert.equal(h.document.getElementById('hours-since-precip').textContent, '1.0 hours ago');
+    assert.equal(h.document.getElementById('hours-since-precip').textContent, 'About 1 hour ago');
+    h.run("updateWetPavementDisplay({had_recent_precipitation:true, hours_since_precip:0.2})");
+    assert.equal(h.document.getElementById('hours-since-precip').textContent, 'Within the last hour');
+    h.run("updateWetPavementDisplay({had_recent_precipitation:false, precipitation_type:'none', hours_back:6})");
+    assert.equal(h.document.getElementById('hours-since-precip').textContent, 'None in the last 6 hours');
     h.run("updateOvernightDisplay({will_freeze_tonight:true, freeze_time:'2026-12-07T07:00:00', hours_until_freeze:3.5, risk_level:'high'})");
     assert.match(h.document.getElementById('overnight-message').textContent, /Possible freezing in about 3.5 hours/);
     h.run("updateOvernightDisplay({will_freeze_tonight:false})");

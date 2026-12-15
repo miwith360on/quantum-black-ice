@@ -108,9 +108,6 @@ async function initializeApp() {
     // Initialize WebSocket
     initializeWebSocket();
     
-    // Check ML model status
-    checkMLStatus();
-    
     // Setup event listeners
     setupEventListeners();
     SettingsTab.init();
@@ -585,18 +582,6 @@ function initializeWebSocket() {
     });
 }
 
-// Check ML model status
-async function checkMLStatus() {
-    try {
-        const response = await fetch(`${API_BASE}/api/ml/model-info`);
-        const data = await response.json();
-        
-        updateMLStatus(data);
-    } catch (error) {
-        console.error('ML status check failed:', error);
-        updateMLStatus({ status: 'error', message: 'Connection error' });
-    }
-}
 
 // Only the newest location request may update the on-screen risk.
 let currentRiskRequest = 0;
@@ -605,17 +590,34 @@ const MAX_WEATHER_AGE_MS = 90 * 60 * 1000;
 const MAX_WEATHER_FUTURE_MS = 5 * 60 * 1000;
 const MAX_PAVEMENT_AGE_MS = 60 * 60 * 1000;
 
-// One label scale for every Home card, the same thresholds as the server's score
-const RISK_BANDS = [
-    { below: 10, label: 'Very low', cls: 'low', color: '#10b981' },
-    { below: 30, label: 'Low', cls: 'low', color: '#10b981' },
-    { below: 55, label: 'Moderate', cls: 'medium', color: '#eab308' },
-    { below: 80, label: 'High', cls: 'high', color: '#f97316' },
-    { below: Infinity, label: 'Very high', cls: 'high', color: '#dc2626' },
-];
+// RISK_BANDS and riskBand() live in units.js so every tab uses one scale
 
-function riskBand(percent) {
-    return Number.isFinite(percent) ? RISK_BANDS.find(b => percent < b.below) : null;
+// Local Route Outlook card: follows the current risk reading. There is no separate
+// model to load, so it never waits on one.
+const OUTLOOK_STATES = {
+    live: { color: '#34C759', text: 'Live estimate' },
+    updating: { color: '#FF9500', text: 'Updating…' },
+    unavailable: { color: '#9ca3af', text: 'No current reading' },
+};
+
+function outlookInputs(data) {
+    const pavement = data.pavement_source === 'rwis_sensor' && Number.isFinite(data.pavement_distance_miles)
+        ? `a pavement sensor ${fmtDist(data.pavement_distance_miles)} away`
+        : 'pavement estimated from weather';
+    const precip = data.factors?.precipitation_reported ? 'precipitation reported' : 'no precipitation reported';
+    return `Based on ${pavement}, ${precip}.`;
+}
+
+function setRouteOutlook(state, data = null, message = null) {
+    const look = OUTLOOK_STATES[state] || OUTLOOK_STATES.unavailable;
+    const dot = document.getElementById('ml-status-dot');
+    if (dot) dot.style.background = look.color;
+    const label = document.getElementById('ml-status-text');
+    if (label) label.textContent = look.text;
+    const inputs = document.getElementById('outlook-inputs');
+    if (inputs) inputs.textContent = data ? outlookInputs(data) : '';
+    const result = document.getElementById('prediction-result');
+    if (result && message !== null) result.textContent = message;
 }
 
 // The current risk result that every Home card reads from (null while unknown)
@@ -649,8 +651,7 @@ function clearCurrentRisk(message, loading = false) {
     document.getElementById('risk-pavement-source').textContent = '';
     const action = document.getElementById('risk-action-text');
     if (action) action.textContent = message;
-    document.getElementById('confidence-bar').style.width = '0%';
-    document.getElementById('confidence-value').textContent = '--';
+    setRouteOutlook(loading ? 'updating' : 'unavailable', null, message);
 }
 
 async function fetchRiskJson(url, options = {}, timeoutMs = 20000) {
@@ -793,8 +794,6 @@ function updateWeatherDisplay(data) {
 function updatePredictionDisplay(data) {
     rememberRender(updatePredictionDisplay, arguments);
     const riskLevel = data.risk_level || data.prediction || 'Unknown';
-    const confidence = data.confidence || 0;
-    
     // Update risk circle
     const riskCircle = document.getElementById('risk-circle');
     const riskPercentage = document.getElementById('risk-percentage');
@@ -850,16 +849,8 @@ function updatePredictionDisplay(data) {
         }
     }
     
-    // Update confidence bar
-    const confidenceBar = document.getElementById('confidence-bar');
-    const confidenceValue = document.getElementById('confidence-value');
-    
-    confidenceBar.style.width = `${confidence}%`;
-    confidenceValue.textContent = `${Math.round(confidence)}%`;
-    
-    // Update prediction result
-    const predictionResult = document.getElementById('prediction-result');
-    let resultText = convertUnitsInText(data.message) || `Risk: ${prettyLevel} (${Math.round(confidence)}% confidence)`;
+    // Local Route Outlook: the same reading, in words
+    let resultText = convertUnitsInText(data.message) || `${prettyLevel} estimated black ice risk.`;
     
     // Add data freshness info if available
     if (data.data_freshness) {
@@ -869,7 +860,7 @@ function updatePredictionDisplay(data) {
         }
     }
     
-    predictionResult.textContent = resultText;
+    setRouteOutlook('live', data, resultText);
     setSharedRisk({ ...data, risk_percent: riskValue });
     
     // Display data freshness indicators (if available)
@@ -880,22 +871,6 @@ function updatePredictionDisplay(data) {
     // Show feedback buttons (if available)
     if (typeof displayFeedbackButtons === 'function') {
         displayFeedbackButtons(data);
-    }
-}
-
-function updateMLStatus(data) {
-    const statusEl = document.getElementById('ml-status');
-    const statusText = document.getElementById('ml-status-text');
-    
-    if (data.status === 'ready' || data.is_trained) {
-        statusEl.querySelector('.status-dot').style.background = '#34C759';
-        statusText.textContent = 'Model Active';
-    } else if (data.status === 'error') {
-        statusEl.querySelector('.status-dot').style.background = '#FF3B30';
-        statusText.textContent = data.message || 'Connection error';
-    } else {
-        statusEl.querySelector('.status-dot').style.background = '#FF9500';
-        statusText.textContent = 'Model Loading';
     }
 }
 
@@ -1022,6 +997,8 @@ function clearQFPMError() {
 function renderSharedRiskCards() {
     renderRiskBreakdown(sharedRisk);
     renderPrecipRiskBadge(sharedRisk);
+    // The Forecast tab's current hour and starting pavement come from this same reading
+    if (typeof ForecastTab !== 'undefined') ForecastTab.onSharedRisk();
 }
 
 function setBreakdownBar(name, value) {
@@ -1623,7 +1600,7 @@ function updateWetPavementDisplay(precipData) {
         : wet ? 'Pavement may be wet'
         : precipData.had_recent_precipitation ? 'Recent precipitation reported'
         : 'No recent precipitation reported';
-    hoursSinceEl.textContent = !unknown && Number.isFinite(hours) ? `${hours.toFixed(1)} hours ago` : '—';
+    hoursSinceEl.textContent = fmtHoursSincePrecip(precipData, unknown);
     multiplierEl.textContent = !unknown && Number.isFinite(multiplier) ? `${multiplier.toFixed(1)}x` : '—';
     multiplierEl.style.color = wet ? '#f59e0b' : '#9ca3af';
     warningEl.textContent = unknown ? 'Pavement moisture could not be assessed.'
@@ -1632,6 +1609,20 @@ function updateWetPavementDisplay(precipData) {
     warningEl.style.color = wet ? '#f59e0b' : '#9ca3af';
 
     console.log('💧 Wet pavement updated:', precipData.pavement_likely_wet);
+}
+
+// "Last precipitation" in words; never a made-up number when it is unknown
+function fmtHoursSincePrecip(precipData, unknown) {
+    if (unknown || !precipData) return '—';
+    if (precipData.had_recent_precipitation === false) {
+        const span = precipData.hours_back || 6;
+        return `None in the last ${span} hours`;
+    }
+    const hours = precipData.hours_since_precip ?? precipData.hours_since_precipitation;
+    if (!Number.isFinite(hours)) return '—';
+    if (hours < 1) return 'Within the last hour';
+    const whole = Math.round(hours);
+    return `About ${whole} hour${whole === 1 ? '' : 's'} ago`;
 }
 
 // Update Road Temperature Display
@@ -1779,8 +1770,18 @@ function updatePrecipTypeDisplay(precipTypeData) {
 
 // Update Bridge Freeze Display
 const BRIDGE_RISK_COLORS = { critical: '#dc2626', high: '#f97316', moderate: '#eab308', low: '#10b981' };
-const BRIDGE_RISK_LABELS = { critical: 'Ice likely', high: 'High risk', moderate: 'Watch', low: 'Low risk' };
 let bridgeLayer = null;
+
+// A bridge's badge and color on the same scale as the Home tab's risk circle
+function bridgeRisk(freeze) {
+    const percent = freeze?.risk_percent;
+    if (!Number.isFinite(percent)) {
+        const r = freeze?.freeze_risk;
+        return { label: r ? r[0].toUpperCase() + r.slice(1) : '--', color: BRIDGE_RISK_COLORS[r] || '#9ca3af' };
+    }
+    const band = riskBand(percent);
+    return { label: `${Math.round(percent)}% ${band.label.toLowerCase()}`, color: band.color };
+}
 
 // data = response from /api/bridge/nearby
 function updateBridgeDisplay(data) {
@@ -1799,7 +1800,7 @@ function updateBridgeDisplay(data) {
     // Headline: air temperature at which a typical bridge deck reaches 32°F tonight
     if (general && freezeTempEl) {
         freezeTempEl.textContent = fmtTemp(general.bridge_freeze_temp_f);
-        freezeTempEl.style.color = BRIDGE_RISK_COLORS[general.freeze_risk];
+        freezeTempEl.style.color = bridgeRisk(general).color;
         if (dangerZoneEl) dangerZoneEl.textContent = `${fmtTempDelta(general.temp_difference)} warmer`;
         if (deckTempEl) deckTempEl.textContent = fmtTemp(Math.floor(general.estimated_deck_temp_f));
     }
@@ -1823,9 +1824,9 @@ function updateBridgeDisplay(data) {
         let msg = convertUnitsInText(worst.warning_message);
         const n = data.summary?.risk_counts || {};
         const atRisk = (n.critical || 0) + (n.high || 0);
-        if (bridges.length && atRisk) msg = `${atRisk} of ${bridges.length} bridges near you at high risk. ${msg}`;
+        if (bridges.length && atRisk) msg = `${atRisk} of ${bridges.length} bridges near you at high risk or above. ${msg}`;
         warningEl.textContent = msg;
-        warningEl.style.color = BRIDGE_RISK_COLORS[worst.freeze_risk];
+        warningEl.style.color = bridgeRisk(worst).color;
         warningEl.style.fontWeight = worst.freeze_risk === 'critical' ? 'bold' : '';
     }
 
@@ -1837,7 +1838,7 @@ function updateBridgeDisplay(data) {
                 : 'No drivable bridges found within ' + fmtDist(5, 0) + '.'}</div>`;
         } else {
             listEl.innerHTML = bridges.map(b => {
-                const r = b.freeze.freeze_risk;
+                const risk = bridgeRisk(b.freeze);
                 const meta = [
                     b.road && b.road !== b.name ? escapeHtml(b.road) : null,
                     fmtDist(b.distance_mi),
@@ -1846,14 +1847,14 @@ function updateBridgeDisplay(data) {
                     `deck ~${fmtTemp(Math.floor(b.freeze.estimated_deck_temp_f))}`
                 ].filter(Boolean).join(' · ');
                 return `<div class="bridge-row">
-                    <span class="bridge-dot" style="background:${BRIDGE_RISK_COLORS[r]}"></span>
+                    <span class="bridge-dot" style="background:${risk.color}"></span>
                     <div class="bridge-info">
                         <div class="bridge-name">${escapeHtml(b.name)}</div>
                         <div class="bridge-meta">${meta}</div>
                     </div>
-                    <span class="bridge-badge" style="color:${BRIDGE_RISK_COLORS[r]};border-color:${BRIDGE_RISK_COLORS[r]}">${BRIDGE_RISK_LABELS[r]}</span>
+                    <span class="bridge-badge" style="color:${risk.color};border-color:${risk.color}">${escapeHtml(risk.label)}</span>
                 </div>`;
-            }).join('') + `<div class="bridge-source">Bridges from OpenStreetMap. Deck temperatures are estimates.</div>`;
+            }).join('') + `<div class="bridge-source">Bridges from OpenStreetMap. Deck temperatures are estimates. Same risk scale as the top of Home; decks run colder than roads, so a bridge can rate higher.</div>`;
         }
     }
 
@@ -1862,9 +1863,9 @@ function updateBridgeDisplay(data) {
         if (!bridgeLayer) bridgeLayer = showWithHazards(L.layerGroup());
         bridgeLayer.clearLayers();
         bridges.forEach(b => {
-            const c = BRIDGE_RISK_COLORS[b.freeze.freeze_risk];
-            L.circleMarker([b.lat, b.lon], { radius: 7, color: '#fff', weight: 2, fillColor: c, fillOpacity: 0.95 })
-                .bindPopup(`<b>🌉 ${escapeHtml(b.name)}</b><br>${BRIDGE_RISK_LABELS[b.freeze.freeze_risk]} · deck ~${fmtTemp(Math.floor(b.freeze.estimated_deck_temp_f))}<br>${escapeHtml(convertUnitsInText(b.freeze.warning_message))}`)
+            const risk = bridgeRisk(b.freeze);
+            L.circleMarker([b.lat, b.lon], { radius: 7, color: '#fff', weight: 2, fillColor: risk.color, fillOpacity: 0.95 })
+                .bindPopup(`<b>🌉 ${escapeHtml(b.name)}</b><br>${escapeHtml(risk.label)} risk · deck ~${fmtTemp(Math.floor(b.freeze.estimated_deck_temp_f))}<br>${escapeHtml(convertUnitsInText(b.freeze.warning_message))}`)
                 .addTo(bridgeLayer);
         });
     }
@@ -2326,8 +2327,8 @@ function renderMapLegend() {
     }
     if (layers.wind) parts.push(`<div class="legend-row"><span class="legend-label">Wind</span><span class="legend-ends">arrows show where it blows, in ${windUnitLabel()}</span></div>`);
     if (layers.hazards) {
-        parts.push(`<div class="legend-row"><span class="legend-label">Bridges</span>${['critical', 'high', 'moderate', 'low'].map(r =>
-            `<span class="legend-dot" style="background:${BRIDGE_RISK_COLORS[r]}"></span>${BRIDGE_RISK_LABELS[r]}`).join(' ')}</div>`);
+        parts.push(`<div class="legend-row"><span class="legend-label">Bridges</span>${[90, 60, 40, 20].map(p => riskBand(p)).map(b =>
+            `<span class="legend-dot" style="background:${b.color}"></span>${b.label}`).join(' ')}</div>`);
     }
     if (gridData?.observed_at && (layers.temperature || layers.wind)) {
         parts.push(`<div class="legend-note">Temperature and wind from Open-Meteo, ${fmtTime(gridData.observed_at)}</div>`);
@@ -2464,7 +2465,6 @@ function refreshAll(force = false) {
 }
 
 let refreshTimer = null;
-let mlStatusTimer = null;
 function startPeriodicUpdates() {
     clearInterval(refreshTimer);
     refreshTimer = null;
@@ -2474,8 +2474,6 @@ function startPeriodicUpdates() {
         const minutes = batterySaving ? Math.max(5, settings.refreshMinutes) : settings.refreshMinutes;
         refreshTimer = setInterval(() => refreshAll(false), minutes * 60 * 1000);
     }
-    // Check ML status every minute
-    if (!mlStatusTimer) mlStatusTimer = setInterval(checkMLStatus, 60000);
 }
 
 // Display data freshness indicators

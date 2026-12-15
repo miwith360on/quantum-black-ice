@@ -15,7 +15,10 @@ How this model works:
        - Daytime sun warms the deck.
   2. Ice needs water. Check for moisture: frost when the deck is at or below
      the dew point, or a wet deck from recent precipitation / near-saturated air.
-  3. Risk = deck temperature vs 32°F, combined with whether moisture is there.
+  3. Risk = the app's one black ice score (risk_trend.score_parts), with the deck
+     as the pavement: how cold the deck is times how much water is around. Frost
+     or a wet deck counts as full moisture. The label uses the same scale as the
+     Home tab, so a bridge only rates higher than Home when its deck is colder.
 
 All temperatures in °F, wind in mph.
 """
@@ -23,6 +26,8 @@ All temperatures in °F, wind in mph.
 import logging
 import math
 from typing import Dict, Optional
+
+from risk_trend import risk_level, score_parts
 
 logger = logging.getLogger(__name__)
 
@@ -85,8 +90,9 @@ class BridgeFreezeCalculator:
         wet_deck = bool(recent_precip) or humidity_percent >= 92
         moisture = frost_possible or wet_deck
 
-        # --- 3. Risk ---
-        risk, warning = self._risk(deck_temp_f, moisture, frost_possible, wet_deck)
+        # --- 3. Risk: the same score as Home, with the deck as the pavement ---
+        score = self._score(air_temp_f, dew_point_f, deck_temp_f, bool(recent_precip), frost_possible)
+        risk, warning = score['tier'], score['message']
 
         minutes = None
         if risk != 'critical' and air_temp_f - watch_zone_air_temp <= 5:
@@ -97,6 +103,8 @@ class BridgeFreezeCalculator:
         return {
             # Main outputs
             'freeze_risk': risk,
+            'risk_percent': score['percent'],
+            'risk_level': score['level'],
             'warning_message': warning,
             'estimated_deck_temp_f': round(deck_temp_f, 1),
             'current_air_temp_f': round(air_temp_f, 1),
@@ -156,22 +164,33 @@ class BridgeFreezeCalculator:
         g = math.log(rh / 100.0) + a * t / (b + t)
         return (b * g / (a - g)) * 9 / 5 + 32
 
-    @staticmethod
-    def _risk(deck_exact: float, moisture: bool, frost: bool, wet: bool) -> tuple:
-        deck = deck_exact
+    # Home's label -> the bridge card's color tier
+    _TIERS = {'Very High': 'critical', 'High': 'high', 'Medium': 'moderate'}
+    _WORDS = {'Very High': 'very high', 'High': 'high', 'Medium': 'moderate',
+              'Low': 'low', 'Very Low': 'very low'}
+    _ICONS = {'critical': '🚨', 'high': '🔴', 'moderate': '🟡', 'low': '✅'}
+
+    @classmethod
+    def _score(cls, air_f: float, dew_f: float, deck_exact: float, wet: bool, frost: bool) -> Dict:
+        parts = score_parts(air_f, dew_f, deck_exact, 1 if (wet or frost) else 0)
+        percent = parts['percent']
+        level = risk_level(percent)
+        tier = cls._TIERS.get(level, 'low')
         shown = math.floor(deck_exact)  # round down so 31.6°F never displays as "32°F"
-        if deck <= FREEZING_F and moisture:
-            why = 'frost forming on the deck' if frost and not wet else 'moisture on the deck'
-            return 'critical', f'🚨 Ice likely now: deck is about {shown}°F with {why}'
-        if deck <= FREEZING_F:
-            return 'high', f'🔴 Deck is about {shown}°F but dry. Any rain, snow or mist will freeze on contact'
-        if deck <= 35 and moisture:
-            return 'high', f'🔴 Deck is about {shown}°F and damp. Could ice up with a small temperature drop'
-        if deck <= 35:
-            return 'moderate', f'🟡 Deck is about {shown}°F. Close to freezing, but dry'
-        if deck <= 38 and moisture:
-            return 'moderate', f'🟡 Deck is about {shown}°F and damp. Watch it if temperatures keep falling'
-        return 'low', f'✅ Deck is about {shown}°F. Ice unlikely right now'
+        if wet:
+            water = 'and wet'
+        elif frost:
+            water = 'with frost forming'
+        elif parts['moisture'] >= 0.7:
+            water = 'and the air is damp'
+        elif parts['moisture'] >= 0.4:
+            water = 'and the air is somewhat damp'
+        else:
+            water = 'and dry'
+        message = f"{cls._ICONS[tier]} {percent}% {cls._WORDS[level]} risk: deck about {shown}°F {water}"
+        if deck_exact <= FREEZING_F and water == 'and dry':
+            message += '. Any rain, snow or mist will freeze on contact'
+        return {'percent': percent, 'level': level, 'tier': tier, 'message': message}
 
     def compare_bridge_vs_road(self, air_temp_f, wind_speed_mph, humidity_percent,
                                bridge_material='concrete', **kwargs) -> Dict:

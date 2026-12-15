@@ -1,13 +1,32 @@
 // Black Ice: the 24 Hour Forecast tab.
 // One summary line, a chart of ice risk and temperature, an hour-by-hour list in the user's
 // units, and the outlook for each saved route. Loaded after units.js and alerts.js.
+// Risk uses the same score and label scale as the Home tab (riskBand in units.js).
 
 function riskClass(percent) {
-    if (!Number.isFinite(percent)) return 'none';
-    if (percent >= 60) return 'high';
-    if (percent >= 30) return 'moderate';
-    if (percent >= 15) return 'low';
-    return 'minimal';
+    return riskBand(percent)?.key || 'none';
+}
+
+// Home's live reading, if mobile.js has one (null in tests and before the first reading)
+function homeRisk() {
+    return typeof sharedRisk !== 'undefined' && sharedRisk && Number.isFinite(sharedRisk.risk_percent)
+        ? sharedRisk : null;
+}
+
+// Home's pavement minus air temperature, so the forecast starts from the same pavement
+function homeRoadOffset(risk = homeRisk()) {
+    const road = risk?.factors?.road_temp_f, air = risk?.factors?.air_temp_f;
+    return Number.isFinite(road) && Number.isFinite(air) ? Math.round((road - air) * 10) / 10 : 0;
+}
+
+// The hour that contains "now" shows Home's live number, so the two tabs never disagree
+function withLiveHour(hours, risk = homeRisk(), now = new Date()) {
+    if (!risk) return hours;
+    return hours.map(h => {
+        const start = toDate(h.time);
+        if (!start || start.getTime() > now.getTime() || now.getTime() - start.getTime() >= 3600000) return h;
+        return { ...h, black_ice_probability: risk.risk_percent, live: true };
+    });
 }
 
 // Plain-language summary of the next 24 hours (pure, for tests)
@@ -55,11 +74,11 @@ const ForecastTab = (() => {
     let current = null;
     let loading = false;
 
-    async function fetchForecast(lat, lon, force = false) {
-        const key = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+    async function fetchForecast(lat, lon, force = false, offset = homeRoadOffset()) {
+        const key = `${lat.toFixed(2)},${lon.toFixed(2)},${offset}`;
         const hit = cache.get(key);
         if (!force && hit && Date.now() - hit.at < CACHE_MS) return hit.data;
-        const res = await fetch(`${API_BASE}/api/forecast/24hour?lat=${lat}&lon=${lon}`);
+        const res = await fetch(`${API_BASE}/api/forecast/24hour?lat=${lat}&lon=${lon}&road_offset_f=${offset}`);
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success || !data.hourly_forecast?.length) {
             throw new Error(data.error || 'Forecast is temporarily unavailable');
@@ -108,11 +127,11 @@ const ForecastTab = (() => {
         const p = h.black_ice_probability;
         const precip = Number.isFinite(h.precipitation_probability) ? `${Math.round(h.precipitation_probability)}%` : '';
         return `<div class="fc-row">
-            <div class="fc-row-time">${fmtHour(h.time)}</div>
+            <div class="fc-row-time">${h.live ? 'Now' : fmtHour(h.time)}</div>
             <div class="fc-row-temp ${Number.isFinite(h.temperature) && h.temperature <= 32 ? 'freezing' : ''}">${fmtTemp(h.temperature)}</div>
             <div class="fc-row-sky">${escapeHtml(h.summary || '')}${precip ? ` <span class="fc-row-precip">💧${precip}</span>` : ''}</div>
             <div class="fc-row-wind">${Number.isFinite(h.wind_speed) ? fmtSpeed(h.wind_speed) : ''}</div>
-            <div class="fc-row-risk ${riskClass(p)}">${Math.round(p ?? 0)}%</div>
+            <div class="fc-row-risk ${riskClass(p)}" title="${escapeHtml(riskBand(p)?.label || '')}">${Math.round(p ?? 0)}%</div>
         </div>`;
     }
 
@@ -121,7 +140,7 @@ const ForecastTab = (() => {
         const el = document.getElementById('forecast-content');
         if (!el) return;
         const settings = AppSettings.get();
-        const hours = futureHours(data.hourly_forecast, new Date());
+        const hours = withLiveHour(futureHours(data.hourly_forecast, new Date()));
         if (!hours.length) {
             el.innerHTML = '<div class="fc-empty">No forecast hours available.</div>';
             return;
@@ -131,13 +150,13 @@ const ForecastTab = (() => {
                 <div class="fc-summary">${escapeHtml(forecastSummaryText(hours, ALERT_THRESHOLDS[settings.alertLevel]))}</div>
                 ${chartSvg(hours)}
                 <div class="fc-legend">
-                    <span><i class="fc-swatch minimal"></i>Minimal</span>
                     <span><i class="fc-swatch low"></i>Low</span>
                     <span><i class="fc-swatch moderate"></i>Moderate</span>
                     <span><i class="fc-swatch high"></i>High</span>
+                    <span><i class="fc-swatch very-high"></i>Very high</span>
                     <span><i class="fc-swatch line"></i>Temperature</span>
                 </div>
-                <div class="fc-source">Forecast from ${escapeHtml(data.source || 'weather service')}, updated ${fmtTime(new Date())}</div>
+                <div class="fc-source">Same risk score as Home, starting from Home's pavement reading. Forecast from ${escapeHtml(data.source || 'weather service')}, updated ${fmtTime(new Date())}</div>
             </div>
             <div class="card fc-hours-card">
                 <div class="card-header"><span class="card-title">Hour by hour</span></div>
@@ -212,8 +231,20 @@ const ForecastTab = (() => {
         } finally {
             loading = false;
         }
+        if (pending) { pending = false; load(false); return; }
         loadRoutes(force).catch(e => console.warn('Route forecasts unavailable:', e.message));
     }
 
-    return { load, loadRoutes, rerender: () => current && render(current) };
+    // Home's reading changed: show its number for this hour, and refetch if the pavement moved
+    let lastOffset = null, pending = false;
+    function onSharedRisk() {
+        if (current) render(current);
+        const offset = homeRoadOffset();
+        if (lastOffset !== null && Math.abs(offset - lastOffset) < 1) return;
+        lastOffset = offset;
+        if (loading) { pending = true; return; }
+        if (current) load(false);
+    }
+
+    return { load, loadRoutes, onSharedRisk, rerender: () => current && render(current) };
 })();

@@ -30,7 +30,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     
     <!-- Mobile Styles (cache bust) -->
-    <link rel="stylesheet" href="mobile-styles.css?v=4.3">
+    <link rel="stylesheet" href="mobile-styles.css?v=4.4">
     
     <!-- Fonts -->
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -381,20 +381,14 @@
                 </h2>
                 <div class="ai-status">
                     <div class="status-indicator" id="ml-status">
-                        <span class="status-dot"></span>
-                        <span id="ml-status-text">Initializing...</span>
-                    </div>
-                </div>
-                <div class="prediction-bar">
-                    <div class="bar-fill" id="confidence-bar"></div>
-                    <div class="bar-label">
-                        <span>Confidence</span>
-                        <span id="confidence-value">0%</span>
+                        <span class="status-dot" id="ml-status-dot"></span>
+                        <span id="ml-status-text">Waiting for your location</span>
                     </div>
                 </div>
                 <div class="prediction-result" id="prediction-result">
-                    Waiting for data...
+                    The outlook appears once the current risk reading arrives.
                 </div>
+                <div class="outlook-inputs" id="outlook-inputs"></div>
             </div>
 
         </main>
@@ -497,10 +491,10 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
     <script src="config.js?v=3.6"></script>
-    <script src="units.js?v=1.0"></script>
+    <script src="units.js?v=1.1"></script>
     <script src="alerts.js?v=1.0"></script>
-    <script src="forecast.js?v=1.0"></script>
+    <script src="forecast.js?v=1.1"></script>
     <script src="settings.js?v=1.2"></script>
-    <script src="mobile.js?v=5.3"></script>
+    <script src="mobile.js?v=5.4"></script>
 </body>
 </html>
